@@ -10,7 +10,7 @@ static void sym_addr_cb(GSym *g, void *arg)
     if (!g->defined || g->from_assign) return;
     if (g->absolute || !g->sec) { g->addr = g->value; g->addr_valid = 1; return; }
     if (!g->sec->os || !g->sec->os->allocated) { g->addr = g->value; g->addr_valid = 1; return; }
-    g->addr = isec_runaddr(g->sec) + g->value;
+    g->addr = isec_runaddr(g->sec) + (u32)(g->value - isec_adj(g->sec));
     g->addr_valid = 1;
 }
 

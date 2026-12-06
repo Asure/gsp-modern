@@ -96,6 +96,8 @@ static Obj *obj_from_buffer(u8 *buf, size_t len, const char *path, const char *m
         ISec *s = &o->secs[i];
         s->obj = o; s->idx = i + 1;
         memcpy(s->name, h, 8); s->name[8] = 0;
+        s->paddr = rd32(h + 8);
+        if (s->paddr) o->relocated = 1;
         s->size = rd32(h + 16);
         s->scnptr = rd32(h + 20);
         s->relptr = rd32(h + 24);

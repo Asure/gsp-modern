@@ -243,6 +243,7 @@ static int place(OSec *u, u64 size, u64 ualign, const Alloc *al, u64 *addr_out, 
         Memory *m = find_mem(al->mem, page);
         if (!m) { lnk_error("cannot allocate %.8s in %.8s (page %d)", u->name, al->mem, page); return 0; }
         u64 a;
+        if (size == 0 && !u->is_group) { *addr_out = m->org; *mem_out = m; return 1; }   /* the original parks an empty section at the memory origin */
         if (!mem_find(m, size, align, block, &a)) {
             lnk_error("%.8s won't fit into configured memory at %02llx (page %d)", u->name, (unsigned long long)m->org, m->page);
             return 0;

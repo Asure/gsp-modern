@@ -35,7 +35,7 @@ void symtab_build(int include_undefined)
             os.scn = sy->scn; os.value = sy->value;
             if (sy->scl == C_STAT && sy->scn > 0 && sy->scn <= o->nscns) {
                 ISec *s = &o->secs[sy->scn - 1];
-                os.value = (u32)(isec_runaddr(s) + sy->value); os.scn = scnum_of(s);
+                os.value = (u32)(isec_runaddr(s) + (u32)(sy->value - isec_adj(s))); os.scn = scnum_of(s);
             }
             if (sy->naux) memcpy(os.aux, raw_aux(o, i), 18);
             sy->outidx = (int)slot; slot += 1 + sy->naux;

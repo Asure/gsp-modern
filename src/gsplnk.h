@@ -95,6 +95,7 @@ typedef struct ISec {
     u32      flags;
     u32      scnptr, relptr, lnnoptr;
     u32      nreloc, nlnno;
+    u32      paddr;          /* section address recorded in the object (non-zero in -r outputs) */
     struct OSec *os;         /* output section it was placed in             */
     u64      off;            /* bit offset within the output section        */
     int      assigned;
@@ -127,7 +128,12 @@ typedef struct Obj {
     u32    strlen_;
     int    idx;              /* load order                                   */
     int    in_archive;
+    int    relocated;        /* produced by an earlier link (-r): sections carry absolute addresses */
 } Obj;
+
+/* address of a section-relative thing in an object: -r outputs hold absolute values, so
+ * take the section's recorded base away */
+static inline u32 isec_adj(const ISec *s) { return s->obj->relocated ? s->paddr : 0; }
 
 struct GSym {
     char *name;

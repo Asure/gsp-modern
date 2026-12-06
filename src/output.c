@@ -14,18 +14,20 @@ static u32 g_timestamp;
 /* --------------------------------------------------------- relocations */
 static int reloc_target(Obj *o, ISec *s, const Reloc *r, u64 *target)
 {
-    if (r->symndx == 0xffff) { *target = isec_runaddr(s); return 1; }
+    if (r->symndx == 0xffff) { *target = isec_runaddr(s) - isec_adj(s); return 1; }
     if (r->symndx >= o->nsyms || o->syms[r->symndx].is_aux) {
         lnk_error("relocation symbol not found: index %ld, section %s, file %s", (long)r->symndx, s->name, o->disp);
         return 0;
     }
     Sym *sy = &o->syms[r->symndx];
+    /* in a relocated (-r) object the data already holds the old absolute address of a symbol defined there */
+    u32 old = (o->relocated && sy->scn > 0 && sy->scn <= o->nscns) ? sy->value : 0;
     if (sy->scl == C_EXT) {
         GSym *g = gsym_lookup(sy->name);
         if (!g || !g->defined) { *target = 0; return 1; }   /* reported as undefined elsewhere */
-        *target = g->addr; return 1;
+        *target = g->addr - old; return 1;
     }
-    if (sy->scn > 0 && sy->scn <= o->nscns) { *target = isec_runaddr(&o->secs[sy->scn - 1]) + sy->value; return 1; }
+    if (sy->scn > 0 && sy->scn <= o->nscns) { *target = isec_runaddr(&o->secs[sy->scn - 1]) + (u32)(sy->value - isec_adj(&o->secs[sy->scn - 1])) - old; return 1; }
     if (sy->scn == N_ABS) { *target = sy->value; return 1; }
     *target = sy->value;
     return 1;
@@ -35,12 +37,12 @@ static void apply_relocs(Obj *o, ISec *s, u8 *buf)
 {
     if (!s->nreloc) return;
     const u8 *rp = o->data + s->relptr;
-    u64 base = isec_runaddr(s);
+    u64 base = isec_runaddr(s) - isec_adj(s);
     for (u32 i = 0; i < s->nreloc; i++, rp += 10) {
         Reloc r = { r32(rp), r32(rp + 4), (u16)r16(rp + 8) };
         u64 target;
         if (!reloc_target(o, s, &r, &target)) continue;
-        u64 fo = s->off + r.vaddr;
+        u64 fo = s->off + (u32)(r.vaddr - isec_adj(s));
         switch (r.type) {
         case R_ABS: break;
         case R_RELLONG: { u32 v = bits_get(buf, fo, 32); bits_put(buf, fo, 32, v + (u32)target); break; }
@@ -197,7 +199,7 @@ void do_relocs_and_write(void)
                 const u8 *rp = s->obj->data + s->relptr;
                 for (u32 j = 0; j < s->nreloc; j++, rp += 10) {
                     Reloc r = { r32(rp), r32(rp + 4), (u16)r16(rp + 8) };
-                    w32(rb + n * 10, (u32)(isec_runaddr(s) + r.vaddr));
+                    w32(rb + n * 10, (u32)(isec_runaddr(s) + (u32)(r.vaddr - isec_adj(s))));
                     w32(rb + n * 10 + 4, reloc_new_index(s->obj, &r));
                     w16(rb + n * 10 + 8, r.type);
                     n++;

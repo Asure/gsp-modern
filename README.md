@@ -13,13 +13,13 @@ real originals (run headless under DOSBox-X, outputs diffed byte for byte):
     make          # Linux: ./gspa ./gsplnk ./bigsrec
     make win64    # Windows x64 .exe files (needs mingw-w64)
 
-Real projects (NARC, Mortal Kombat 3, WWF, NBA Jam SE, NBA Hangtime, smashwolf, carn-wolf
-and others) assemble to byte-identical objects, link to byte-identical `.out`
+Real projects (NARC, Mortal Kombat 3, WWF, Open Ice, NBA Jam SE, NBA Hangtime, smashwolf,
+carn-wolf and others) assemble to byte-identical objects, link to byte-identical `.out`
 files and split to identical ROM images — about 50-80x faster than the DOS tools:
 
 ![Assembly time, DOSBox-X vs native gspa](benchmark.svg)
 
-Linking drops from ~3 s to ~0.01-0.02 s. DOSBox-X was run headless with `cycles=max`;
+Linking drops from 2.6-5.7 s to ~0.01-0.02 s. DOSBox-X was run headless with `cycles=max`;
 `gspa` natively on 12 cores.
 
 ## License
