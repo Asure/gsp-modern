@@ -1,0 +1,10 @@
+# build products
+build/
+/gsplnk
+/gspa
+/bigsrec
+*.exe
+tests/__pycache__/
+# original third-party DOS tools used only as a test oracle: supply your own copies
+tools/*.EXE
+tools/*.COM

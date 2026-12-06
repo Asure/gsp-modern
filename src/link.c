@@ -1,0 +1,82 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Symbol addresses, assignments, relocation */
+#include "gsplnk.h"
+#include <stdlib.h>
+
+/* ---------------------------------------------------- symbol addresses */
+static void sym_addr_cb(GSym *g, void *arg)
+{
+    (void)arg;
+    if (!g->defined || g->from_assign) return;
+    if (g->absolute || !g->sec) { g->addr = g->value; g->addr_valid = 1; return; }
+    if (!g->sec->os || !g->sec->os->allocated) { g->addr = g->value; g->addr_valid = 1; return; }
+    g->addr = isec_runaddr(g->sec) + g->value;
+    g->addr_valid = 1;
+}
+
+static void define_abs(const char *name, u64 v)
+{
+    GSym *g = gsym_enter(name);
+    if (g->defined) return;
+    g->defined = 1; g->absolute = 1; g->from_assign = 1; g->addr = v; g->addr_valid = 1; g->value = (u32)v;
+    g->linker_defined = 1;
+}
+
+static void do_assign(Assign *as, u64 *dot, int in_section)
+{
+    int err = 0;
+    i64 v = expr_eval_ctx(as->e, dot, 1, &err);
+    if (err) return;
+    GSym *g = gsym_enter(as->name);
+    if (as->op != '=') {
+        if (!g->defined) { lnk_error("symbol %s is undefined", as->name); return; }
+        i64 o = (i64)g->addr;
+        switch (as->op) { case '+': v = o + v; break; case '-': v = o - v; break; case '*': v = o * v; break; case '/': v = v ? o / v : o; break; }
+    }
+    if (g->defined && !g->from_assign) {
+        if (g->absolute) lnk_error("absolute symbol %s being redefined", as->name);
+        else lnk_error("symbol %s from file %s being redefined", as->name, g->obj ? g->obj->disp : "?");
+        return;
+    }
+    (void)in_section;
+    g->defined = 1; g->absolute = 1; g->from_assign = 1; g->addr = (u64)v; g->addr_valid = 1; g->value = (u32)v; g->sec = NULL;
+}
+
+void compute_symbols(void)
+{
+    gsym_foreach(sym_addr_cb, NULL);
+    /* linker-provided symbols (not in relocatable output) */
+    if (!g_opt.reloc_out) {
+    if (g_bss)  { define_abs(".bss", g_bss->vaddr);   define_abs("end", g_bss->vaddr + g_bss->size); }
+    if (g_text) { define_abs(".text", g_text->vaddr); define_abs("etext", g_text->vaddr + g_text->size); }
+    if (g_data) { define_abs(".data", g_data->vaddr); define_abs("edata", g_data->vaddr + g_data->size); }
+    { GSym *x; if (g_bss) { if ((x = gsym_lookup(".bss")) && x->linker_defined) x->los = g_bss; if ((x = gsym_lookup("end")) && x->linker_defined) x->los = g_bss; }
+      if (g_text) { if ((x = gsym_lookup(".text")) && x->linker_defined) x->los = g_text; if ((x = gsym_lookup("etext")) && x->linker_defined) x->los = g_text; }
+      if (g_data) { if ((x = gsym_lookup(".data")) && x->linker_defined) x->los = g_data; if ((x = gsym_lookup("edata")) && x->linker_defined) x->los = g_data; } }
+    }
+    /* assignments in SECTIONS (in output order), then top-level ones */
+    for (size_t i = 0; i < g_outsecs.n; i++) {
+        OSec *os = g_outsecs.v[i];
+        if (!os->has_braces) continue;
+        u64 dot = 0;
+        /* walk items in order; need dot positions: replicate layout simply by section offsets */
+        size_t pi = 0;
+        (void)pi;
+        for (size_t k = 0; k < os->items.n; k++) {
+            InItem *ii = &os->items.v[k];
+            if (!ii->is_assign) {
+                /* advance dot past inputs matched by this item: use max end of its sections */
+                continue;
+            }
+            /* dot at this point = end of all sections placed so far by earlier items */
+            u64 end = 0;
+            for (size_t j = 0; j < os->inputs.n; j++) { ISec *s = os->inputs.v[j]; if (s->size && s->off + s->size > end) end = s->off + s->size; }
+            dot = os->vaddr + end;
+            if (ii->as.name) do_assign(&ii->as, &dot, 1);
+        }
+    }
+    for (size_t i = 0; i < g_top_assigns.n; i++) {
+        u64 dot = 0;
+        if (g_top_assigns.v[i].name) do_assign(&g_top_assigns.v[i], &dot, 0);
+    }
+}

@@ -1,0 +1,115 @@
+# gsp-modern — native replacements for the DOS TMS340 (GSP) toolchain
+
+Modern, dependency-free C replacements for the three DOS tools used to build
+Midway-style TMS34010 arcade games, plus a test suite that proves them against the
+real originals (run headless under DOSBox-X, outputs diffed byte for byte):
+
+| Tool | Replaces | Status |
+|------|----------|--------|
+| `gspa` | `GSPA.EXE` 6.10 assembler | objects byte-identical, listings and console logs identical on 188 sources; whole projects checked (see below) |
+| `gsplnk` | `GSPLNK.EXE` 6.10 linker | 20/20 real link jobs byte-identical; no "out of memory" limit |
+| `bigsrec` | `BIGSREC.EXE` 5.20 ROM splitter | 10/10 real learn files byte-identical; no 256 KB chip limit |
+
+    make          # Linux: ./gspa ./gsplnk ./bigsrec
+    make win64    # Windows x64 .exe files (needs mingw-w64)
+
+Real projects (NARC, Mortal Kombat 3, WWF, NBA Jam SE, NBA Hangtime, smashwolf, carn-wolf
+and others) assemble to byte-identical objects, link to byte-identical `.out`
+files and split to identical ROM images — about 50-80x faster than the DOS tools:
+
+![Assembly time, DOSBox-X vs native gspa](benchmark.svg)
+
+Linking drops from ~3 s to ~0.01-0.02 s. DOSBox-X was run headless with `cycles=max`;
+`gspa` natively on 12 cores.
+
+## License
+
+GPL-2.0-or-later, see [LICENSE](LICENSE). All code here is original; the DOS tools
+were studied only as black boxes (inputs and outputs) and are not included. This
+project is not affiliated with Texas Instruments or Midway. Console banners
+intentionally imitate the originals so existing build logs stay comparable.
+
+Alfred Arnold's AS macro assembler was consulted for ideas only; no code was copied.
+
+The original DOS binaries are only needed to run the oracle tests; put your own
+copies in `tools/` (see `tools/README.md`).
+
+---
+
+## gsplnk — modern TMS340 COFF linker
+
+A drop-in replacement for TI's DOS `GSPLNK.EXE` (v6.10) for Midway-style
+TMS34010 builds. Native Linux / Windows x64, 64-bit internals, every table
+heap-allocated: no more *"out of memory, aborting"* on big games.
+
+    make                 # Linux:  ./gsplnk
+    make gsplnk.exe CC=x86_64-w64-mingw32-gcc CFLAGS="-O2 -static -std=gnu11"   # Windows x64
+
+    gsplnk BB.CMD                      # same usage as GSPLNK: command files, objects, -options
+    gsplnk -o game.out -m game.map -e init_prog -f 0xFFFF a.obj b.obj cmdfile.cmd
+
+Supported: `-e -f -o -m -s -r -a -c -i -l -u -heap -stack -q -w`, MEMORY (PAGEs, attrs,
+fill), SECTIONS (GROUP / UNION / `load=`/`run=` / ALIGN / BLOCK / PAGE / DSECT-COPY-NOLOAD /
+`. =` and symbol assignments / expressions / `PHY()`), archives (`.lib`), `-r`
+relocatable output, symbol tables, map files. Output (OUT/REL, MAP, console log) is
+**byte-identical** to the original except the header timestamp (set `SOURCE_DATE_EPOCH`
+to make builds reproducible).
+
+## Verified against the original
+
+`tests/oracle.py` runs the real `tools/GSPLNK.EXE` headless under DOSBox-X;
+`tests/make_corpus.py` records its output for real link jobs; `tests/run_corpus.sh`
+diffs `gsplnk` against it. 20 jobs from real game repositories (CARN, MK1/MK2/UMK3,
+NARC, NBA Jam SE, `-r` relocatable links, undefined-symbol/overflow diagnostics) are
+byte-exact. The NBA Hangtime XCODE101L link, which kills the DOS tool, completes in ~40 ms.
+
+## Known differences
+* Map "GLOBAL SYMBOLS" tie/prefix ordering differs cosmetically (the original uses an
+  unstable MS-C `qsort` with a prefix-equal comparator); the set of symbols is identical.
+* Section data/size fields are 32-bit (COFF0): a section needing >65535 relocations in `-r`
+  mode is reported as an error (`nreloc` is 16-bit in the format).
+* Rarely used paths (`UNION`, `load/run`, `-c` auto-init, archives) are implemented from the
+  grammar/messages in the original but not yet covered by corpus jobs.
+
+## bigsrec — modern BIGSREC replacement
+
+`bigsrec` splits a linked `.OUT` (plus optional `.IRW`/`.LOD` raw images and S-records)
+into interleaved EPROM files, like the DOS `BIGSREC.EXE` (v5.20), but without its limits:
+the DOS tool rejects any chip size above 256 KB and only holds one 256 KB-per-chip window,
+so 27C040 (512 KB) images and >1 MB ROM sets were impossible. `bigsrec` accepts any chip size.
+
+    bigsrec < ff8.lrn                              # existing learn files work unchanged
+    bigsrec game.out -b ff000000 -i 4 -k 512 -n GAME -a   # command-line mode
+
+Verified byte-exact against the real BIGSREC.EXE (under DOSBox-X) on 10 real learn files
+(2/4-way interleave, IRW images, auto mode, FF8/FFC/FFE bases); a 1.8 MB test image split
+into four 512 KB chips matches an independent reconstruction.
+Not implemented: the checksum patching (`34010`/part number) — a warning is printed;
+LIF/MonoBoard inputs; S-record address units are assumed to be byte addresses (untested).
+The 2-hex-digit tag in default file names (`f8`, `fc`, `ff`...) was reverse-engineered from
+observed behaviour and matches the original for 256K/128K chips at FF8/FFC/FFE bases.
+
+## gspa — modern GSPA replacement (TMS340 COFF assembler)
+
+`gspa src.axx out.obj out.lst [-h] [-l] [-v10]` assembles preprocessed `.axx`
+sources (macros, `.asg`, `.if`/`.loop`, `.include`, TI symbol/relocation
+conventions) into COFF0 objects and TI-style listings. Build with `make gspa`
+(`make win64` for Windows). Standalone C, no code taken from other assemblers.
+
+Verified against the original GSPA.EXE under DOSBox-X on three real corpora
+(190 sources): objects byte-exact on 189 (the exception is an oracle output that
+is itself broken), `-l` listings identical on 188/188 (`tests/ga_lstall.sh`) and
+console logs, including the `PASS 1.n ON SECTION` relaxation passes and the error
+output of a broken source, identical on 188/188 (`tests/ga_logall.sh`).
+Branch relaxation is Jacobi-style: each pass measures all distances in the
+previous pass's layout. `GSPA_DUMP=1` prints per-statement addresses to stderr
+(used by `tests/ga_addr.py` / `ga_lab.py`).
+
+Whole-project check (`tests/proj_cmp.py <root> <subdir>` runs each project's
+MAKEFILE objects through the original under DOSBox-X and through `gspa`, then
+compares): every object both tools can build is byte-identical across the
+projects tried (T-Unit, carn-wolf, ice, mk3 REV13/REV21/UMK3, narcwolf incl.
+NARC, smashwolf, nbajamse and others). Files that fail in both tools (for
+example missing generated includes) are reported as "(no orig)(no mine)".
+Not yet validated: the full gspa -> gsplnk -> bigsrec pipeline end to end, and
+the Windows build.
