@@ -69,6 +69,8 @@ char *resolve_path_ci(const char *path);   /* case-insensitive, '\\' aware; mall
 
 #define C_EXT   2
 #define C_STAT  3
+#define C_DOTLABEL 21                 /* a .label symbol: global like C_EXT, keeps its class in outputs */
+#define IS_EXT(c) ((c) == C_EXT || (c) == C_DOTLABEL)
 #define C_FILE  103
 #define N_UNDEF 0
 #define N_ABS   (-1)
@@ -136,6 +138,7 @@ typedef struct Obj {
 static inline u32 isec_adj(const ISec *s) { return s->obj->relocated ? s->paddr : 0; }
 
 struct GSym {
+    u8       scl;
     char *name;
     int   defined;
     int   absolute;          /* defined by number (abs or assignment)        */

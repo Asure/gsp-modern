@@ -130,7 +130,7 @@ static Val sym_val(const char *name, EP *e) {
     Val r = vabs(0);
     { i64 rv; if ((!s || (!s->is_def && s->kind != SY_EQU && !s->is_ref)) && reg_symval(name, &rv)) { r.v = rv; return r; } }
     if (!s) { s = sym_get(name); }
-    if (s->kind == SY_LABEL && s->is_def) { if (s->stamp != g_walk_id_get()) expr_stale_seen = 1; r.k = V_REL; r.v = s->val; r.sect = s->sect; return r; }
+    if (s->kind == SY_LABEL && s->is_def) { if (s->stamp != g_walk_id_get()) expr_stale_seen = 1; r.k = V_REL; r.v = s->val; r.sect = s->sect; if (s->dotlabel && s->is_glob) r.sym = s; return r; }
     if (s->kind == SY_EQU) {
         if (g_cur_idx_get() >= 0 && g_cur_idx_get() < s->defidx) { expr_undef_seen = 1; }
         if (s->alias) { r.k = V_EXT; r.v = s->val; r.sym = s->alias; return r; }
@@ -306,7 +306,9 @@ static Val parse_expr(EP *e, int minprec) {
         int pr = op_prec(op);
         if (pr < minprec) break;
         e->p += len;
+        int undef = expr_undef_seen;
         Val b = parse_expr(e, pr + 1);
+        if (op == '/' || op == '%') expr_undef_seen = undef;   /* as GSPA: a forward reference in the divisor does not make the result unknown */
         a = combine(op, a, b, e);
     }
     return a;

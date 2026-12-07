@@ -228,7 +228,8 @@ static void parse_fields(char *line, char **label, char **op, char **args) {
     char *p = line;
     if (!*p || *p == '*' || *p == ';') return;
     if (!isspace((unsigned char)*p)) {
-        char *e = p; while (*e && !isspace((unsigned char)*e) && *e != ';' && !(*e == ':' && e > p && !(isalnum((unsigned char)e[1]) || e[1] == '_'))) e++;
+        char *e = p; while (*e && !isspace((unsigned char)*e) && *e != ';' && !(*e == ':' && e > p && !(isalnum((unsigned char)e[1]) || e[1] == '_'))
+                        && !(e > p && !strncasecmp(e, ".macro", 6) && (!e[6] || isspace((unsigned char)e[6])))) e++;   /* 'NAME.macro' with no blank */
         char save = *e; *e = 0;
         size_t l = strlen(p); if (l > 1 && p[l - 1] == ':') p[l - 1] = 0;
         *label = xstrdup(p); *e = save; p = e;

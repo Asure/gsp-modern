@@ -46,7 +46,7 @@ void emit_bits(u64 value, int nbits) {
 static void add_reloc(u32 vaddr, int tsect, Sym *tsym, u16 type) {
     Section *sc = &sects[cur_sect];
     if (sc->nrel == sc->caprel) { sc->caprel = sc->caprel ? sc->caprel * 2 : 64; sc->rel = xrealloc(sc->rel, sc->caprel * sizeof *sc->rel); }
-    Reloc *r = &sc->rel[sc->nrel++]; r->vaddr = vaddr; r->tsect = tsect; r->tsym = tsym; r->type = type; r->symndx = 0;
+    Reloc *r = &sc->rel[sc->nrel++]; r->vaddr = vaddr; r->tsect = tsect; r->tsym = tsym; r->type = type; r->symndx = 0; r->lab = NULL;
 }
 
 void emit_value(Val *v, int nbits) {
@@ -57,7 +57,7 @@ void emit_value(Val *v, int nbits) {
     if (nbits != 32 && nbits != 16) { if (g_walk_emit) err("RELOCATABLE FIELD MUST BE 32 BITS"); emit_bits(0, nbits); return; }
     u32 at = (u32)sects[cur_sect].bits;
     if (g_walk_emit) {
-        if (v->k == V_REL) add_reloc(at, v->sect, NULL, nbits == 32 ? 021 : 020);
+        if (v->k == V_REL) { add_reloc(at, v->sect, NULL, nbits == 32 ? 021 : 020); sects[cur_sect].rel[sects[cur_sect].nrel - 1].lab = v->sym; }
         else add_reloc(at, -1, v->sym, nbits == 32 ? 021 : 020);
     }
     emit_bits((u64)v->v, nbits);
@@ -155,8 +155,8 @@ static void pad_to(u64 mult, int setflag) {
     u64 r = sc->bits % mult;
     if (r) {
         u64 pad = mult - r;
-        if (setflag && (sc->flags & 0x20) && !(pad & 15) && !(sc->bits & 15)) {
-            /* .align in code: a jump over the padding, then NOPs */
+        if (setflag && !sc->is_bss && !(pad & 15) && !(sc->bits & 15)) {
+            /* .align, in any initialised section as GSPA does: a jump over the padding, then NOPs */
             u64 n = pad / 16;
             if (n >= 2 && n - 1 <= 127) emit_bits(0xc000u | (unsigned)(n - 1), 16); else emit_bits(0x0300, 16);
             for (u64 i = 1; i < n; i++) emit_bits(0x0300, 16);
@@ -254,10 +254,11 @@ static void directive(Stmt *st) {
     }
     if (!strcmp(d, ".even")) { pad_to(16, 0); return; }
     if (!strcmp(d, ".align")) {
-        i64 a = 512;
+        i64 a = g_v20 ? 1024 : 512;      /* the instruction cache segment of the 34020 is twice as long */
         if (st->args && *st->args) { Val v; const char *end; if (expr_eval(st->args, &end, &v, 0) && v.k == V_ABS && v.v > 0) a = v.v; }
         pad_to((u64)a, 1); return;
     }
+    if (!strcmp(d, ".label")) { char *nm = xstrdup(st->args ? st->args : ""); nm[strcspn(nm, " \t;")] = 0; if (*nm) { define_label(st, nm); sym_decl(nm)->dotlabel = 1; } else if (g_walk_emit) err("LABEL REQUIRED"); free(nm); return; }
     if (!strcmp(d, ".def")) { do_ref_def(st, 0); return; }
     if (!strcmp(d, ".ref")) { do_ref_def(st, 1); return; }
     if (!strcmp(d, ".globl") || !strcmp(d, ".global")) { do_ref_def(st, 2); return; }
@@ -274,7 +275,7 @@ static void directive(Stmt *st) {
     /* listing/format/debug directives: ignored */
     static const char *ign[] = { ".option", ".width", ".title", ".mnolist", ".mlist", ".list", ".nolist", ".page", ".length", ".tab",
         ".sslist", ".ssnolist", ".fclist", ".fcnolist", ".version", ".sym", ".stag", ".etag", ".utag", ".member", ".eos", ".func", ".endfunc",
-        ".block", ".endblock", ".line", ".eject", ".newblock", ".label", ".sblock", ".asect", ".struct", ".endstruct", ".tag", NULL };
+        ".block", ".endblock", ".line", ".eject", ".newblock", ".sblock", ".asect", ".struct", ".endstruct", ".tag", NULL };
     for (int i = 0; ign[i]; i++) if (!strcmp(d, ign[i])) return;
     if (g_walk_emit) err("INVALID OPCODE");
 }

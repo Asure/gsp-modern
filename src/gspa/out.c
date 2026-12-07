@@ -68,7 +68,7 @@ void coff_write(const char *path) {
     qsort(defs, nd, sizeof *defs, cmp_hash); qsort(refs, nr_, sizeof *refs, cmp_hash);
     for (int i = 0; i < nd; i++) {
         Sym *s = defs[i];
-        if (s->kind == SY_LABEL) { osym_add(s->name, (u32)s->val, s->sect + 1, 2, 0); }
+        if (s->kind == SY_LABEL) { osym_add(s->name, (u32)s->val, s->sect + 1, s->dotlabel ? 21 : 2, 0); }
         else if (s->rel) osym_add(s->name, (u32)s->val, s->sect + 1, 2, 0);
         else { OSym *a = osym_add(s->name, (u32)s->val, -1, 2, 0); a->typ = 4; }
         s->outidx = nosyms - 1;
@@ -100,7 +100,7 @@ void coff_write(const char *path) {
     }
     for (int i = 0; i < ns; i++) if (sects[i].nrel) { relptr[i] = off; off += 10 * sects[i].nrel; }
     u32 symptr = off;
-    w16(f, 0x90); w16(f, ns); w32(f, (u32)time(NULL)); w32(f, symptr); w32(f, nsyms_out); w16(f, 0); w16(f, 0x110);
+    w16(f, 0x90); w16(f, ns); w32(f, (u32)time(NULL)); w32(f, symptr); w32(f, nsyms_out); w16(f, 0); w16(f, g_v20 ? 0x120 : 0x110);      /* F_GSP34010 / F_GSP34020 */
     for (int i = 0; i < ns; i++) {
         char nm[8] = { 0 }; memcpy(nm, sects[i].name, strnlen(sects[i].name, 8)); fwrite(nm, 1, 8, f);
         w32(f, 0); w32(f, 0); w32(f, (u32)sects[i].bits); w32(f, scnptr[i]); w32(f, relptr[i]); w32(f, 0);
@@ -111,6 +111,7 @@ void coff_write(const char *path) {
         for (int k = 0; k < sects[i].nrel; k++) {
             Reloc *r = &sects[i].rel[k]; u32 sidx;
             if (r->tsym) sidx = (u32)r->tsym->outidx;
+            else if (r->lab) sidx = (u32)r->lab->outidx;          /* a .label is relocated by its own symbol */
             else if (r->tsect == i) sidx = 0xffff;
             else sidx = (u32)sects[r->tsect].symidx;
             w32(f, r->vaddr); w32(f, sidx); w16(f, r->type);
@@ -326,6 +327,8 @@ static char *with_ext(const char *name, const char *ext, int force) {
     char *r = xmalloc(n + strlen(ext) + 2); memcpy(r, name, n); r[n] = '.'; strcpy(r + n + 1, ext); return r;
 }
 
+int g_v20;   /* -v20: TMS34020 instructions allowed */
+
 int main(int argc, char **argv) {
     const char *pos[3] = { 0, 0, 0 }; int npos = 0;
     for (int i = 1; i < argc; i++) {
@@ -336,7 +339,8 @@ int main(int argc, char **argv) {
             case 's': g_symtab = 1; break;
             case 'q': g_quiet = 1; break;
             case 'i': if (g_nincdirs < 16) g_incdirs[g_nincdirs++] = xstrdup(a[2] ? a + 2 : (i + 1 < argc ? argv[++i] : "")); break;
-            default: break;   /* -h -v10 -x -c -a ... accepted */
+            case 'v': g_v20 = !strcmp(a + 2, "20"); break;
+            default: break;   /* -h -x -c -a ... accepted */
             }
         } else if (npos < 3) pos[npos++] = a;
     }

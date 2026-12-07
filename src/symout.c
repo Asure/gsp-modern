@@ -57,7 +57,7 @@ void symtab_build(int include_undefined)
     for (size_t i = 0; i < tot; i++) {
         GSym *g = all[i];
         OutSym os; memset(&os, 0, sizeof os);
-        os.name = g->name; os.scl = C_EXT; os.type = g->type;
+        os.name = g->name; os.scl = g->defined && g->scl == C_DOTLABEL ? C_DOTLABEL : C_EXT; os.type = g->type;
         if (g->defined) {
             os.value = (u32)g->addr;
             if (g->los) os.scn = g->los->scnum;

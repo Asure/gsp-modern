@@ -35,7 +35,7 @@ typedef struct Stmt {
 } Stmt;
 
 /* ---------- sections / symbols ---------- */
-typedef struct Reloc { u32 vaddr; u32 symndx; u16 type; int tsect; struct Sym *tsym; } Reloc;
+typedef struct Reloc { u32 vaddr; u32 symndx; u16 type; int tsect; struct Sym *tsym, *lab; } Reloc;
 typedef struct {
     char name[16]; int used, is_bss;
     u64 bits;                     /* location counter (bits) */
@@ -52,6 +52,7 @@ typedef struct Sym {
     int sect; i64 val;            /* label: section index + bit offset; equ: value */
     int rel;                      /* equ: 1 if relocatable (sect valid) */
     i64 pval; int undef_err, is_def, is_ref, is_glob, order, outidx, stamp, undef_used, defidx, oset;
+    int dotlabel;                 /* defined with .label: storage class 21, relocations name the symbol */
     struct Sym *next, *hnext, *alias;
 } Sym;
 
@@ -63,6 +64,7 @@ extern Stmt *stmts; extern int nstmts;
 extern Section sects[]; extern int nsects;
 extern int cur_sect;
 extern int g_errors, g_warnings; extern int g_quiet_err;
+extern int g_v20;
 extern int g_pass_emit;           /* 1 during final emit walk */
 extern Stmt *cur_stmt;
 extern char *g_filename;          /* .file name */

@@ -301,6 +301,8 @@ static void allocate_unit(OSec *u)
     }
     u64 pa = 0, va = 0; Memory *m = NULL, *m2 = NULL;
     const Alloc *first = ld ? ld : rn;
+    /* GSPLNK aligns a section start only for align() in the command file; .align inside the inputs only places the pieces */
+    ualign = 1;
     if (!place(u, size, ualign, first, &pa, &m)) {
         if (u->is_group) { for (size_t i = 0; i < u->kids.n; i++) lnk_error("section %.8s not built", u->kids.v[i]->name); }
         else lnk_error("section %.8s not built", u->name);

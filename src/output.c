@@ -21,8 +21,9 @@ static int reloc_target(Obj *o, ISec *s, const Reloc *r, u64 *target)
     }
     Sym *sy = &o->syms[r->symndx];
     /* in a relocated (-r) object the data already holds the old absolute address of a symbol defined there */
-    u32 old = (o->relocated && sy->scn > 0 && sy->scn <= o->nscns) ? sy->value : 0;
-    if (sy->scl == C_EXT) {
+    /* the same in any object for a .label defined there: the field holds the label's offset */
+    u32 old = ((o->relocated || sy->scl == C_DOTLABEL) && sy->scn > 0 && sy->scn <= o->nscns) ? sy->value : 0;
+    if (IS_EXT(sy->scl)) {
         GSym *g = gsym_lookup(sy->name);
         if (!g || !g->defined) { *target = 0; return 1; }   /* reported as undefined elsewhere */
         *target = g->addr - old; return 1;
@@ -107,7 +108,7 @@ static int link_objects(void)
         Obj *o = g_objs.v[i];
         for (u32 k = 0; k < o->nsyms; k += 1 + o->syms[k].naux) {
             Sym *sy = &o->syms[k];
-            if (sy->scl != C_EXT || sy->scn != N_UNDEF || g_opt.reloc_out) continue;
+            if (!IS_EXT(sy->scl) || sy->scn != N_UNDEF || g_opt.reloc_out) continue;
             GSym *g = gsym_lookup(sy->name);
             if (!g || g->defined || g->reported) continue;
             if (n == 0)
@@ -147,7 +148,7 @@ static u32 reloc_new_index(Obj *o, const Reloc *r)
     if (r->symndx == 0xffff) return 0xffff;
     if (r->symndx >= o->nsyms) return 0;
     Sym *sy = &o->syms[r->symndx];
-    if (sy->scl == C_EXT) { GSym *g = gsym_lookup(sy->name); return g && g->outidx >= 0 ? (u32)g->outidx : 0; }
+    if (IS_EXT(sy->scl)) { GSym *g = gsym_lookup(sy->name); return g && g->outidx >= 0 ? (u32)g->outidx : 0; }
     return sy->outidx >= 0 ? (u32)sy->outidx : 0;
 }
 
@@ -242,7 +243,7 @@ void do_relocs_and_write(void)
         OSec *os = g_outsecs.v[i];
         u8 sh[40]; memset(sh, 0, sizeof sh);
         memcpy(sh, os->name, strnlen(os->name, 8));
-        w32(sh + 8, (u32)os->paddr); w32(sh + 12, (u32)os->vaddr);
+        w32(sh + 8, (u32)os->vaddr); w32(sh + 12, (u32)os->paddr);   /* as GSPLNK: s_paddr = run, s_vaddr = load */
         w32(sh + 16, (u32)os->size); w32(sh + 20, (u32)os->scnptr);
         w32(sh + 24, (u32)relptr[i]);
         w16(sh + 32, nrel[i]);

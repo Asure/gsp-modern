@@ -86,8 +86,8 @@ void write_map(void)
         if (os->type == ST_COPY) fprintf(mf, "COPY SECTION");
         else if (os->type == ST_NOLOAD) fprintf(mf, "NOLOAD SECTION");
         else if (!os->initialized) fprintf(mf, "UNINITIALIZED");
+        if (os->paddr != os->vaddr && os->size) fprintf(mf, "RUN ADDR = %08llx", (unsigned long long)os->vaddr);
         fprintf(mf, NL);
-        if (os->paddr != os->vaddr) fprintf(mf, "                  RUN ADDR = %08llx" NL, (unsigned long long)os->vaddr);
         /* pieces sorted by offset */
         size_t n = 0;
         ISec **ps = xmalloc((os->inputs.n + 1) * sizeof *ps);

@@ -14,13 +14,25 @@ real originals (run headless under DOSBox-X, outputs diffed byte for byte):
     make win64    # Windows x64 .exe files (needs mingw-w64)
 
 Real projects (NARC, Mortal Kombat 3, WWF, Open Ice, NBA Jam SE, NBA Hangtime, smashwolf,
-carn-wolf and others) assemble to byte-identical objects, link to byte-identical `.out`
+carn-wolf, Revolution X and others) assemble to byte-identical objects, link to byte-identical `.out`
 files and split to identical ROM images — about 50-80x faster than the DOS tools:
 
 ![Assembly time, DOSBox-X vs native gspa](benchmark.svg)
 
-Linking drops from 2.6-5.7 s to ~0.01-0.02 s. DOSBox-X was run headless with `cycles=max`;
+Linking drops from 2.6-5.7 s to ~0.01-0.02 s (Revolution X: 9.1 s to 0.03 s). DOSBox-X was run headless with `cycles=max`;
 `gspa` natively on 12 cores.
+
+## TMS34020 projects: Revolution X
+
+`gspa -v20` assembles for the TMS34020 (Midway X-unit). It adds `CMPK`, `CLRS`, `RPIX`,
+`ADDXYI`, `BLMOVE`, `SETCDP`, `SETCSP` and `SETCMP`, pads `.align` to 1024 bits and sets the
+34020 flag in the object header.
+
+Revolution X: 92 of 93 objects are byte-identical to `GSPA.EXE -v20` (the original runs out of
+memory on the 93rd, `GXUNIJAP`), and `GX.OUT`, `GXSYSTEM.RLO` and `GXDIAG.RLO` are
+byte-identical to `GSPLNK.EXE`'s, timestamps aside.
+
+Known gap: a `.label` without `.def` is not written to the symbol table, which the original does.
 
 ## License
 
@@ -91,7 +103,7 @@ observed behaviour and matches the original for 256K/128K chips at FF8/FFC/FFE b
 
 ## gspa — modern GSPA replacement (TMS340 COFF assembler)
 
-`gspa src.axx out.obj out.lst [-h] [-l] [-v10]` assembles preprocessed `.axx`
+`gspa src.axx out.obj out.lst [-h] [-l] [-v10|-v20]` assembles preprocessed `.axx`
 sources (macros, `.asg`, `.if`/`.loop`, `.include`, TI symbol/relocation
 conventions) into COFF0 objects and TI-style listings. Build with `make gspa`
 (`make win64` for Windows). Standalone C, no code taken from other assemblers.

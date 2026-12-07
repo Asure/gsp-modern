@@ -6,7 +6,7 @@ extern int g_walk_emit;
 extern int g_changed;
 
 enum { C_RR, C_R1, C_NONE, C_SHIFT, C_KADD, C_IMMI, C_JR, C_JA, C_DSJ, C_CALLR, C_CALLA, C_MOVE, C_MOVB, C_MOVI,
-       C_PIXT, C_MMTM, C_PIXBLT, C_FILL, C_SETF, C_TRAP, C_RETS, C_LINE, C_EXTF, C_BTST };
+       C_PIXT, C_MMTM, C_PIXBLT, C_FILL, C_SETF, C_TRAP, C_RETS, C_LINE, C_EXTF, C_BTST, C_BLMOVE };
 typedef struct { const char *name; int cls; unsigned base, aux, aux2; } Ins;
 
 static const Ins itab[] = {
@@ -34,6 +34,9 @@ static const Ins itab[] = {
     {"move", C_MOVE}, {"movb", C_MOVB}, {"pixt", C_PIXT}, {"mmtm", C_MMTM, 0x0980}, {"mmfm", C_MMTM, 0x09a0},
     {"pixblt", C_PIXBLT}, {"fill", C_FILL},
     {"callr", C_CALLR, 0x0d3f}, {"calla", C_CALLA, 0x0d5f},
+    /* 34020 additions (only with -v20); encodings checked against GSPA.EXE -v20 */
+    {"cmpk", C_KADD, 0x3400}, {"clrs", C_R1, 0x4400, 1}, {"rpix", C_R1, 0x0280}, {"addxyi", C_IMMI, 0, 0x0c00, 0},
+    {"blmove", C_BLMOVE, 0x00f0}, {"setcdp", C_NONE, 0x0273}, {"setcsp", C_NONE, 0x0251}, {"setcmp", C_NONE, 0x02fb},
     {"dsj", C_DSJ, 0x0d80, 1}, {"dsjeq", C_DSJ, 0x0da0, 0}, {"dsjne", C_DSJ, 0x0dc0, 0}, {"dsjs", C_DSJ, 0x3800, 2},
 };
 #define NITAB ((int)(sizeof itab / sizeof itab[0]))
@@ -48,11 +51,17 @@ static const struct { const char *n; int cc; } cctab[] = {
 #define ID_JR 1000
 #define ID_JA 2000
 
+static int is_v20_only(const char *b) {
+    static const char *const n[] = {"cmpk", "clrs", "rpix", "addxyi", "blmove", "setcdp", "setcsp", "setcmp"};
+    for (size_t i = 0; i < sizeof n / sizeof n[0]; i++) if (!strcmp(n[i], b)) return 1;
+    return 0;
+}
+
 int insn_lookup(const char *op) {
     char b[16]; size_t n = strlen(op);
     if (n >= sizeof b) return -1;
     for (size_t i = 0; i <= n; i++) b[i] = (char)tolower((unsigned char)op[i]);
-    for (int i = 0; i < NITAB; i++) if (!strcmp(itab[i].name, b)) return i;
+    for (int i = 0; i < NITAB; i++) if (!strcmp(itab[i].name, b)) return !g_v20 && is_v20_only(b) ? -1 : i;
     if (b[0] == 'j' && b[1] == 'r' && !b[2]) { for (int i = 0; i < NCC; i++) if (!strcmp(cctab[i].n, "uc")) return ID_JR + i; }   /* bare JR = JRUC */
     if (b[0] == 'j' && b[1] == 'r') for (int i = 0; i < NCC; i++) if (!strcmp(cctab[i].n, b + 2)) return ID_JR + i;
     if (b[0] == 'j' && b[1] == 'a' && !b[2]) { for (int i = 0; i < NCC; i++) if (!strcmp(cctab[i].n, "uc")) return ID_JA + i; }   /* bare JA = JAUC */
@@ -310,6 +319,13 @@ void insn_emit(int id, const char *argstr, Stmt *st) {
         if (o[0].file != o[1].file) { err("REGISTERS IN OPPOSITE FILES"); break; }
         put16(in->base | o[0].reg << 5 | FILEBIT(o[0]) | o[1].reg);
         if (nargs > 2) warn("WARNING - TRAILING OPERAND(S)");
+        break; }
+    case C_BLMOVE: {
+        NEEDOP(2);
+        i64 src, dst; if (o[0].k != O_IMM || o[1].k != O_IMM) { err("INVALID OPERAND COMBINATION - CHECK VERSION"); break; }
+        if (!eval_abs_val(o[0].e, &src) || !eval_abs_val(o[1].e, &dst)) break;
+        if (src < 0 || src > 1 || dst < 0 || dst > 1) { err("VALUE IS OUT OF RANGE"); break; }
+        put16(in->base | (unsigned)src << 1 | (unsigned)dst);
         break; }
     case C_BTST: {
         NEEDOP(2);

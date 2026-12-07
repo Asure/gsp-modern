@@ -227,11 +227,12 @@ static void enter_obj_symbols(Obj *o)
 {
     for (u32 i = 0; i < o->nsyms; i += 1 + o->syms[i].naux) {
         Sym *s = &o->syms[i];
-        if (s->scl != C_EXT) continue;
+        if (!IS_EXT(s->scl)) continue;
         GSym *g = gsym_enter(s->name);
         s->g = g;
         if (s->scn > 0 || s->scn == N_ABS) {
             if (g->defined) {
+                if (s->scl == C_DOTLABEL) continue;
                 if (s->scn == N_ABS && g->absolute && g->value == s->value) continue;
                 if (s->scn == N_ABS && g->absolute) lnk_error("absolute symbol %s being redefined", s->name);
                 else lnk_error("symbol %s from file %s being redefined", s->name, o->disp);
@@ -240,7 +241,7 @@ static void enter_obj_symbols(Obj *o)
             g->defined = 1; g->obj = o;
             if (s->scn == N_ABS) { g->absolute = 1; g->sec = NULL; }
             else { if (s->scn > o->nscns) { lnk_error("bad section number in symbol %s of %s", s->name, o->disp); continue; } g->sec = &o->secs[s->scn - 1]; }
-            g->value = s->value; g->type = s->type;
+            g->value = s->value; g->type = s->type; g->scl = s->scl;
         } else {
             if (!g->refed) { g->refed = 1; g->ref = o; }
         }
