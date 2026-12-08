@@ -5,10 +5,48 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel]
+        include:
+          - { os: ubuntu-latest,    name: linux-x86_64, extra: -static }
+          - { os: ubuntu-24.04-arm, name: linux-arm64,  extra: -static }
+          - { os: macos-latest,     name: macos-arm64,  extra: "" }
+          - { os: macos-15-intel,   name: macos-x86_64, extra: "" }
+          - { os: windows-latest,   name: windows-x64,  extra: -static }
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      FLAGS: -O2 -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-unused-function ${{ matrix.extra }}
     steps:
       - uses: actions/checkout@v5
-      - run: uname -sm && cc --version
-      - run: make
-      - run: make test
+      - name: Build
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            gcc $FLAGS -o gspa.exe src/gspa/*.c
+            gcc $FLAGS -o gsplnk.exe src/*.c
+            gcc $FLAGS -o bigsrec.exe src/bigsrec/bigsrec.c
+          else
+            make CFLAGS="$FLAGS"
+          fi
+      - name: Test
+        run: sh tests/smoke.sh
+      - name: Package
+        run: |
+          d=gsp-modern-${{ matrix.name }}
+          mkdir $d
+          cp README.md LICENSE $d/
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp gspa.exe gsplnk.exe bigsrec.exe $d/
+            7z a $d.zip $d >/dev/null
+          else
+            cp gspa gsplnk bigsrec $d/
+            tar czf $d.tar.gz $d
+          fi
+      - uses: actions/upload-artifact@v6
+        with:
+          name: gsp-modern-${{ matrix.name }}
+          path: |
+            gsp-modern-*.zip
+            gsp-modern-*.tar.gz
+          if-no-files-found: error

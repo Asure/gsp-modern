@@ -13,6 +13,14 @@ real originals (run headless under DOSBox-X, outputs diffed byte for byte):
 Builds on Linux, macOS (Apple Silicon and Intel) and, by cross-compiling, for Windows x64.
 See [Building](#building).
 
+## Download
+
+Ready-built binaries for Windows x64, macOS (Apple Silicon, Intel) and Linux (x86-64, ARM64)
+are on the [releases page](https://github.com/Asure/gsp-modern/releases). The macOS binaries are
+not notarised; if macOS refuses to run them, clear the download flag:
+
+    xattr -d com.apple.quarantine gspa gsplnk bigsrec
+
 ## Building
 
 You need a C compiler and `make`; there are no other dependencies.
@@ -149,5 +157,8 @@ compares): every object both tools can build is byte-identical across the
 projects tried (T-Unit, carn-wolf, ice, mk3 REV13/REV21/UMK3, narcwolf incl.
 NARC, smashwolf, nbajamse and others). Files that fail in both tools (for
 example missing generated includes) are reported as "(no orig)(no mine)".
-Not yet validated: the full gspa -> gsplnk -> bigsrec pipeline end to end, and
-the Windows build.
+Windows x64: assembling and linking Revolution X and splitting 8 real ROM sets gives the
+same output as the Linux build (226 files compared, Windows 11).
+Some `-l` listings of Revolution X (`-v20`) differ cosmetically from the original's, for
+example the opcode column of X/Y conditional jumps; the objects are identical.
+Not yet validated: booting ROMs built end to end by gspa -> gsplnk -> bigsrec.

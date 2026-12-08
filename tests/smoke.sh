@@ -10,13 +10,17 @@ cp "$top"/tests/smoke/smoke.asm "$top"/tests/smoke/smoke.cmd "$work"
 cd "$work"
 sum() { printf '%s %s\n' "$1" "$(cksum | awk '{print $1, $2}')"; }
 coff() { { head -c 4 "$1"; tail -c +9 "$1"; } | sum "$1"; }
+# listings and maps: ignore the date and the line-end convention
+text() { tr -d '\r' < "$1" | sed -E 's/[A-Z][a-z]{2} [A-Z][a-z]{2} [ 0-9]?[0-9] [0-9:]{8} [0-9]{4}/DATE/' | sum "$1"; }
 for v in v10 v20; do
     "$top"/gspa smoke.asm smoke.obj smoke.lst -$v >/dev/null
     cp smoke.obj $v.obj; coff $v.obj >> got
+    cp smoke.lst $v.lst; text $v.lst >> got
 done
 "$top"/gspa smoke.asm smoke.obj smoke.lst -v10 >/dev/null
-"$top"/gsplnk smoke.obj smoke.cmd -o smoke.out >/dev/null
+"$top"/gsplnk smoke.obj smoke.cmd -o smoke.out -m smoke.map >/dev/null
 coff smoke.out >> got
+text smoke.map >> got
 mkdir rom && cd rom
 "$top"/bigsrec ../smoke.out -b ff800000 -i 2 -k 128 -n SMOKE -a >/dev/null
 for f in *; do sum "$f" < "$f" >> ../got; done

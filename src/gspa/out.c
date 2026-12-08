@@ -197,7 +197,7 @@ void list_write(const char *path) {
     time_t t = time(NULL); strftime(lst_stamp, sizeof lst_stamp, "%a %b %d %H:%M:%S %Y", localtime(&t));
     lst_rows = 55; lst_page = 0; lst_title[0] = 0;
     extern char *find_file(const char *name);
-    char *realsrc = find_file(g_srcpath); FILE *in = fopen(realsrc ? realsrc : g_srcpath, "r");
+    char *realsrc = find_file(g_srcpath); FILE *in = fopen(realsrc ? realsrc : g_srcpath, "rb");
     /* index main-file statements by source line */
     int nl = 0; char line[4096];
     int *first = NULL; int capl = 0;
@@ -216,6 +216,8 @@ void list_write(const char *path) {
     }
     int ended = 0, tpos = 0;
     while (in && !ended && fgets(line, sizeof line, in)) {
+        char *eof = strchr(line, 0x1a);          /* Ctrl-Z ends a DOS text file */
+        if (eof) { *eof = 0; ended = 1; if (!line[0]) break; }
         flush_hidden(f, nl, hfirst, capl);
         nl++;
         {   /* .title statements (including those from included files) take effect from the next page on */
