@@ -13,7 +13,7 @@ coff() { { head -c 4 "$1"; tail -c +9 "$1"; } | sum "$1"; }
 # listings and maps: ignore the date and the line-end convention
 text() { tr -d '\r' < "$1" | sed -E 's/[A-Z][a-z]{2} [A-Z][a-z]{2} [ 0-9]?[0-9] [0-9:]{8} [0-9]{4}/DATE/' | sum "$1"; }
 for v in v10 v20; do
-    "$top"/gspa smoke.asm smoke.obj smoke.lst -$v >/dev/null
+    "$top"/gspa smoke.asm smoke.obj smoke.lst -l -$v >/dev/null
     cp smoke.obj $v.obj; coff $v.obj >> got
     cp smoke.lst $v.lst; text $v.lst >> got
 done
