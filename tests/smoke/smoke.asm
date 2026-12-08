@@ -19,5 +19,4 @@ LOOP:	ADD2	a1
 TABLE:	.long	START,LOOP,TABLE
 	.word	1,2,3,0FFFFh
 	.string	"SMOKE"
-	.end
 
