@@ -10,8 +10,38 @@ real originals (run headless under DOSBox-X, outputs diffed byte for byte):
 | `gsplnk` | `GSPLNK.EXE` 6.10 linker | 20/20 real link jobs byte-identical; no "out of memory" limit |
 | `bigsrec` | `BIGSREC.EXE` 5.20 ROM splitter | 10/10 real learn files byte-identical; no 256 KB chip limit |
 
-    make          # Linux: ./gspa ./gsplnk ./bigsrec
-    make win64    # Windows x64 .exe files (needs mingw-w64)
+Builds on Linux, macOS (Apple Silicon and Intel) and, by cross-compiling, for Windows x64.
+See [Building](#building).
+
+## Building
+
+You need a C compiler and `make`; there are no other dependencies.
+
+**Linux**
+
+    sudo apt install build-essential git      # Debian, Ubuntu
+    sudo dnf install gcc make git             # Fedora
+
+**macOS**
+
+    xcode-select --install                    # Apple's command line tools: clang, make, git
+
+**Then, on either**
+
+    git clone https://github.com/Asure/gsp-modern.git
+    cd gsp-modern
+    make                                      # builds ./gspa ./gsplnk ./bigsrec
+    make test                                 # assembles, links and splits a sample, checks the bytes
+
+To use the tools from anywhere, add the folder to your `PATH` or copy them into it:
+
+    sudo cp gspa gsplnk bigsrec /usr/local/bin/
+
+Use `make CC=clang` (or any other compiler) to choose one.
+
+**Windows x64** (cross-compiled from Linux, with `sudo apt install mingw-w64`)
+
+    make win64                                # gspa.exe gsplnk.exe bigsrec.exe
 
 Real projects (NARC, Mortal Kombat 3, WWF, Open Ice, NBA Jam SE, NBA Hangtime, smashwolf,
 carn-wolf, Revolution X and others) assemble to byte-identical objects, link to byte-identical `.out`
@@ -51,11 +81,8 @@ copies in `tools/` (see `tools/README.md`).
 ## gsplnk — modern TMS340 COFF linker
 
 A drop-in replacement for TI's DOS `GSPLNK.EXE` (v6.10) for Midway-style
-TMS34010 builds. Native Linux / Windows x64, 64-bit internals, every table
+TMS34010 builds. Native code, 64-bit internals, every table
 heap-allocated: no more *"out of memory, aborting"* on big games.
-
-    make                 # Linux:  ./gsplnk
-    make gsplnk.exe CC=x86_64-w64-mingw32-gcc CFLAGS="-O2 -static -std=gnu11"   # Windows x64
 
     gsplnk BB.CMD                      # same usage as GSPLNK: command files, objects, -options
     gsplnk -o game.out -m game.map -e init_prog -f 0xFFFF a.obj b.obj cmdfile.cmd
@@ -105,8 +132,7 @@ observed behaviour and matches the original for 256K/128K chips at FF8/FFC/FFE b
 
 `gspa src.axx out.obj out.lst [-h] [-l] [-v10|-v20]` assembles preprocessed `.axx`
 sources (macros, `.asg`, `.if`/`.loop`, `.include`, TI symbol/relocation
-conventions) into COFF0 objects and TI-style listings. Build with `make gspa`
-(`make win64` for Windows). Standalone C, no code taken from other assemblers.
+conventions) into COFF0 objects and TI-style listings. Standalone C, no code taken from other assemblers.
 
 Verified against the original GSPA.EXE under DOSBox-X on three real corpora
 (190 sources): objects byte-exact on 189 (the exception is an oracle output that

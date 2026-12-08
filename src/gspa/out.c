@@ -354,10 +354,9 @@ int main(int argc, char **argv) {
     printf("TMS340 COFF Macro Assembler Version 6.10\nCopyright (c) 1985-1991  Texas Instruments Incorporated \n");
     printf(" PASS 1\n");
     pre_run(src);
-    int walks = 0;
     int sec_last[64] = { 0 };
     for (int it = 0; it < 64; it++) {
-        walk(0); walks++;
+        walk(0);
         g_szchg_get(); g_szimm = 0;
         for (int q = 0; q < nsects && q < 64; q++) if (g_sechg[q] > 0 && it >= 1) sec_last[q] = it;
         memset(g_sechg, 0, sizeof g_sechg);

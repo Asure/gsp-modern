@@ -21,6 +21,9 @@ build/%.o: src/%.c src/gsplnk.h | build
 build:
 	mkdir -p build
 
+test: all
+	sh tests/smoke.sh
+
 win64:
 	x86_64-w64-mingw32-gcc $(CFLAGS) -static -o gsplnk.exe $(SRC)
 	x86_64-w64-mingw32-gcc $(CFLAGS) -static -o bigsrec.exe src/bigsrec/bigsrec.c
@@ -29,4 +32,4 @@ win64:
 clean:
 	rm -rf build gsplnk gsplnk.exe bigsrec bigsrec.exe gspa gspa.exe
 
-.PHONY: all clean win64
+.PHONY: all clean test win64

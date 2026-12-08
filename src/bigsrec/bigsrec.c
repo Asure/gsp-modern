@@ -246,7 +246,7 @@ static void run_window(const Image *im, Job *j, u64 off, int chipkb, char **pref
         char ext[16];
         if (j->I == 1) strcpy(ext, "pp"); else if (j->I == 2) sprintf(ext, "%d", r); else sprintf(ext, "%02d", r);
         char *def_stem = !prefix[0] ? stem(j->ins[j->nin - 1]) : strdup(prefix[0]);
-        char pr[300], defname[400];
+        char pr[440], defname[400];
         sprintf(defname, "%s%s.%s", def_stem, tag, ext);
         if (ask && typed_prev) {
             snprintf(pr, sizeof pr, "\nOutput file name [%s]: ", defname);

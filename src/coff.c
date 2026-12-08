@@ -213,7 +213,6 @@ static Archive *archive_open(const char *path, u8 *buf, size_t len)
 }
 
 /* per-member loaded flag, keyed by header offset */
-static VEC(u32) g_loaded_members_dummy;
 typedef struct LoadedKey { Archive *a; u32 off; } LoadedKey;
 static VEC(LoadedKey) g_loaded;
 static int member_loaded(Archive *a, u32 off)

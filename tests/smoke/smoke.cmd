@@ -1,0 +1,2 @@
+MEMORY { ROM : o = 0xFF800000, l = 0x00800000 }
+SECTIONS { .text > ROM  TBL > ROM }
