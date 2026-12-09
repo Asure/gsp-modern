@@ -1,14 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="980" height="799" viewBox="0 0 980 799" font-family="Helvetica,Arial,sans-serif">
-<rect width="980" height="799" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="895" viewBox="0 0 980 895" font-family="Helvetica,Arial,sans-serif">
+<rect width="980" height="895" fill="#ffffff"/>
 <text x="30" y="40" font-size="24" font-weight="700" fill="#111">Assembling GSP sources: DOSBox-X vs. native gspa</text>
 <text x="30" y="64" font-size="13" fill="#555">Wall-clock time to assemble each project (log scale, lower is better). Every object compared is byte-identical to the original.</text>
 <rect x="30" y="84" width="14" height="14" rx="3" fill="#8b8f98"/><text x="50" y="96" font-size="13" fill="#222">Original GSPA.EXE in DOSBox-X</text>
 <rect x="280" y="84" width="14" height="14" rx="3" fill="#2a7de1"/><text x="300" y="96" font-size="13" fill="#222">gspa, sequential</text>
 <rect x="530" y="84" width="14" height="14" rx="3" fill="#14b8a6"/><text x="550" y="96" font-size="13" fill="#222">gspa, 12 parallel jobs</text>
-<line x1="247.4" y1="120" x2="247.4" y2="749" stroke="#e5e7eb"/><text x="247.4" y="769" font-size="12" fill="#666" text-anchor="middle">0.1 s</text>
-<line x1="437.9" y1="120" x2="437.9" y2="749" stroke="#e5e7eb"/><text x="437.9" y="769" font-size="12" fill="#666" text-anchor="middle">1 s</text>
-<line x1="628.5" y1="120" x2="628.5" y2="749" stroke="#e5e7eb"/><text x="628.5" y="769" font-size="12" fill="#666" text-anchor="middle">10 s</text>
-<line x1="819.1" y1="120" x2="819.1" y2="749" stroke="#e5e7eb"/><text x="819.1" y="769" font-size="12" fill="#666" text-anchor="middle">100 s</text>
+<line x1="247.4" y1="120" x2="247.4" y2="828" stroke="#e5e7eb"/><text x="247.4" y="848" font-size="12" fill="#666" text-anchor="middle">0.1 s</text>
+<line x1="437.9" y1="120" x2="437.9" y2="828" stroke="#e5e7eb"/><text x="437.9" y="848" font-size="12" fill="#666" text-anchor="middle">1 s</text>
+<line x1="628.5" y1="120" x2="628.5" y2="828" stroke="#e5e7eb"/><text x="628.5" y="848" font-size="12" fill="#666" text-anchor="middle">10 s</text>
+<line x1="819.1" y1="120" x2="819.1" y2="828" stroke="#e5e7eb"/><text x="819.1" y="848" font-size="12" fill="#666" text-anchor="middle">100 s</text>
 <text x="176" y="153.3" font-size="14" font-weight="600" fill="#111" text-anchor="end">wwf</text>
 <text x="176" y="170.3" font-size="12" fill="#666" text-anchor="end">98 files</text>
 <rect x="190" y="128.0" width="663.0" height="16.9" rx="3" fill="#8b8f98"/>
@@ -81,5 +81,15 @@
 <rect x="190" y="719.7" width="209.7" height="16.9" rx="3" fill="#14b8a6"/>
 <text x="405.7" y="733.6" font-size="12" fill="#222">0.63 s</text>
 <text x="910.0" y="713.3" font-size="13" font-weight="700" fill="#2a7de1" text-anchor="end">48× faster</text>
-<text x="30" y="791" font-size="11" fill="#888">DOSBox-X headless, cycles=max. gspa measured natively on 12 cores. Linking (NARC / smashwolf / carn-wolf / Open Ice): original 2.6-5.7 s, gsplnk 0.01-0.02 s; Revolution X 9.1 s vs 0.03 s. Identical output.</text>
+<text x="176" y="781.9" font-size="14" font-weight="600" fill="#111" text-anchor="end">NBA Jam TE SE</text>
+<text x="176" y="798.9" font-size="12" fill="#666" text-anchor="end">43 files</text>
+<rect x="190" y="756.6" width="605.1" height="16.9" rx="3" fill="#8b8f98"/>
+<text x="801.1" y="770.5" font-size="12" fill="#222">75 s</text>
+<rect x="190" y="777.4" width="260.2" height="16.9" rx="3" fill="#2a7de1"/>
+<text x="456.2" y="791.3" font-size="12" fill="#222">1.2 s</text>
+<rect x="190" y="798.3" width="118.7" height="16.9" rx="3" fill="#14b8a6"/>
+<text x="314.7" y="812.2" font-size="12" fill="#222">0.21 s</text>
+<text x="910.0" y="791.9" font-size="13" font-weight="700" fill="#2a7de1" text-anchor="end">65× faster</text>
+<text x="30" y="870" font-size="11" fill="#888">DOSBox-X headless, cycles=max. gspa measured natively on 12 cores. Output identical for every file compared.</text>
+<text x="30" y="885" font-size="11" fill="#888">Linking, original vs gsplnk: NARC / smashwolf / carn-wolf / Open Ice 2.6-5.7 s vs 0.01-0.02 s; NBA Jam SE 4.0 s vs 0.02 s; Revolution X 9.1 s vs 0.03 s.</text>
 </svg>

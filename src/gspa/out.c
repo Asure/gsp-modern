@@ -329,7 +329,7 @@ static char *with_ext(const char *name, const char *ext, int force) {
     char *r = xmalloc(n + strlen(ext) + 2); memcpy(r, name, n); r[n] = '.'; strcpy(r + n + 1, ext); return r;
 }
 
-int g_v20;   /* -v20: TMS34020 instructions allowed */
+int g_v20 = 1;   /* TMS34020 instructions allowed: the original defaults to -v20, -v10 selects the TMS34010 */
 
 int main(int argc, char **argv) {
     const char *pos[3] = { 0, 0, 0 }; int npos = 0;
@@ -341,7 +341,7 @@ int main(int argc, char **argv) {
             case 's': g_symtab = 1; break;
             case 'q': g_quiet = 1; break;
             case 'i': if (g_nincdirs < 16) g_incdirs[g_nincdirs++] = xstrdup(a[2] ? a + 2 : (i + 1 < argc ? argv[++i] : "")); break;
-            case 'v': g_v20 = !strcmp(a + 2, "20"); break;
+            case 'v': if (!strcmp(a + 2, "10")) g_v20 = 0; else if (!strcmp(a + 2, "20")) g_v20 = 1; break;
             default: break;   /* -h -x -c -a ... accepted */
             }
         } else if (npos < 3) pos[npos++] = a;

@@ -70,6 +70,12 @@ Revolution X: 92 of 93 objects are byte-identical to `GSPA.EXE -v20` (the origin
 memory on the 93rd, `GXUNIJAP`), and `GX.OUT`, `GXSYSTEM.RLO` and `GXDIAG.RLO` are
 byte-identical to `GSPLNK.EXE`'s, timestamps aside.
 
+[NBA Jam Tournament Edition SE](https://github.com/Asure/nba-jam-tournament-edition-SE): all 43 objects
+of the game code, `BB.OUT` and the four ROM chips from `bigsrec` are byte-identical to the DOS
+toolchain's. Assembling takes 75 s under DOSBox-X and 1.2 s natively (0.21 s on 12 cores), linking
+4.0 s and 0.02 s, splitting 3.5 s and 0.004 s. Two of its files are assembled with no `-v` option,
+which is why the default matters.
+
 Known gap: a `.label` without `.def` is not written to the symbol table, which the original does.
 
 ## License
@@ -138,7 +144,8 @@ observed behaviour and matches the original for 256K/128K chips at FF8/FFC/FFE b
 
 ## gspa — modern GSPA replacement (TMS340 COFF assembler)
 
-`gspa src.axx out.obj out.lst [-h] [-l] [-v10|-v20]` assembles preprocessed `.axx`
+`gspa src.axx out.obj out.lst [-h] [-l] [-v10|-v20]` (default `-v20`, as in the original;
+`-v10` selects the TMS34010) assembles preprocessed `.axx`
 sources (macros, `.asg`, `.if`/`.loop`, `.include`, TI symbol/relocation
 conventions) into COFF0 objects and TI-style listings. Standalone C, no code taken from other assemblers.
 
