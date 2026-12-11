@@ -62,8 +62,9 @@ static void sub_push(const char *name, const char *text) {
 static void sub_pop_to(int n) { while (nsubs > n) { nsubs--; free(subs[nsubs].name); free(subs[nsubs].text); } }
 static SubEnt *gsubs; static int ngsubs, capgsubs;
 static SubEnt *sub_find(const char *name, int len) {
-    for (int i = nsubs - 1; i >= 0; i--) if ((int)strlen(subs[i].name) == len && !strncmp(subs[i].name, name, len)) return &subs[i];
-    for (int i = 0; i < ngsubs; i++) if ((int)strlen(gsubs[i].name) == len && !strncmp(gsubs[i].name, name, len)) return &gsubs[i];
+    int (*cmp)(const char *, const char *, size_t) = g_icase ? strncasecmp : strncmp;
+    for (int i = nsubs - 1; i >= 0; i--) if ((int)strlen(subs[i].name) == len && !cmp(subs[i].name, name, len)) return &subs[i];
+    for (int i = 0; i < ngsubs; i++) if ((int)strlen(gsubs[i].name) == len && !cmp(gsubs[i].name, name, len)) return &gsubs[i];
     return NULL;
 }
 static void sub_set(const char *name, const char *text) {
@@ -123,7 +124,7 @@ static char *subst_line(const char *line, int uniq) {
             else if ((nsubs || ngsubs) && memchr(p, '.', n) && (s = sub_find(p, (int)((const char *)memchr(p, '.', n) - p))) != NULL && (const char *)memchr(p, '.', n) > p) {
                 const char *dot = memchr(p, '.', n); st_puts(&o, s->text); st_putn(&o, dot, (int)(e - dot));
             }
-            else if (uniq && p[n - 1] == '?') { st_putn(&o, p, n - 1); char b[16]; snprintf(b, sizeof b, "%04d", uniq); st_puts(&o, b); }
+            else if (uniq && p[n - 1] == '?') { st_putn(&o, p, n - 1); char b[16]; snprintf(b, sizeof b, ".%d", uniq); st_puts(&o, b); }
             else if (p[n - 1] == '?') { st_putn(&o, p, n - 1); st_puts(&o, ".0"); }   /* top-level '?' label: counter 0 */
             else st_putn(&o, p, n);
             p = e; continue;
@@ -440,19 +441,21 @@ static void run_src(Src *src) {
             free(lp); free(ln);
             goto next;
         }
-        if (is_dir(op, ".emsg") || is_dir(op, ".wmsg") || is_dir(op, ".mmsg")) {
-            char *t = strip_quotes(args ? args : "");
-            if (is_dir(op, ".emsg")) { printf("\t%s\n\"%s\", line %d: ** USER ERROR **\n  %s\n\n", cs.text, src->file, lineno, t); g_errors++; }
-            else if (is_dir(op, ".wmsg")) { printf("\t%s\n\"%s\", line %d: ** USER WARNING **\n  %s\n\n", cs.text, src->file, lineno, t); g_warnings++; }
-            free(t); goto next;
-        }
         if (is_dir(op, ".end")) { g_end_seen = 1; goto next; }
         /* register alias: NAME .set a13 */
         if (label && args && (is_dir(op, ".set") || is_dir(op, ".equ") || is_dir(op, "set") || is_dir(op, "equ"))) {
             const char *r = args; int isreg = 0;
             if (!strcasecmp(r, "sp")) isreg = 1;
             else if ((r[0] == 'a' || r[0] == 'A' || r[0] == 'b' || r[0] == 'B') && isdigit((unsigned char)r[1])) { int n = atoi(r + 1); isreg = n <= 15 && strlen(r) == (n > 9 ? 3u : 2u); }
-            if (isreg) { sub_set(label, args); goto next; }
+            if (isreg) {
+                sub_set(label, args);
+                if (g_symtab) {   /* the original also lists the alias, as its register number */
+                    Sym *y = sym_decl(label); DEFINED_AT(y, 2 * nstmts);   /* before the next statement */
+                    y->kind = SY_EQU; y->is_def = 1; y->rel = 0;
+                    y->val = !strcasecmp(r, "sp") ? 15 : atoi(r + 1) + ((r[0] | 32) == 'b' ? 16 : 0);
+                }
+                goto next;
+            }
         }
         /* macro call? */
         {
@@ -483,6 +486,7 @@ static void run_src(Src *src) {
             s.label = label; label = NULL; s.op = op; op = NULL; s.args = args ? args : xstrdup(""); args = NULL;
             s.file = src->file; s.line = lineno; s.text = cs.text; cs.text = NULL; s.hide = src->is_macro;
             if (s.op && (!strcasecmp(s.op, ".set") || !strcasecmp(s.op, ".equ")) && s.label) equ_now(s.label, s.args);
+            struct_stmt(&s, 1);
             stmt_add(&s);
         }
     next:

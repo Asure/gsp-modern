@@ -137,6 +137,8 @@ typedef struct Obj {
  * take the section's recorded base away */
 static inline u32 isec_adj(const ISec *s) { return s->obj->relocated ? s->paddr : 0; }
 
+u64 stack_heap_bytes(const char *name);   /* alloc.c; 0 for other sections */
+
 struct GSym {
     u8       scl;
     char *name;
@@ -259,11 +261,14 @@ typedef struct Options {
     char *mapfile;
     char *entry;
     int   strip;             /* -s */
+    int   absolute;          /* -a: with -r, keep the output linked */
+    int   hide;              /* -h */
+    int   noalign;           /* -k */
     int   reloc_out;         /* -r */
     int   have_fill; u32 fill;
+    int   list_c_int00;      /* -c with no _c_int00: it is still listed, undefined */
     int   auto_init;         /* -c / -cr */
     int   quiet;
-    int   warn_ext;          /* -w */
     u64   stack_size, heap_size;
     int   have_stack, have_heap;
     int   unresolved_ok;     /* -r implies */

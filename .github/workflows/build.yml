@@ -26,6 +26,7 @@ jobs:
             gcc $FLAGS -o gspa.exe src/gspa/*.c
             gcc $FLAGS -o gsplnk.exe src/*.c
             gcc $FLAGS -o bigsrec.exe src/bigsrec/bigsrec.c
+            gcc $FLAGS -o preasm.exe src/preasm/preasm.c
           else
             make CFLAGS="$FLAGS"
           fi
@@ -37,10 +38,10 @@ jobs:
           mkdir $d
           cp README.md LICENSE $d/
           if [ "$RUNNER_OS" = Windows ]; then
-            cp gspa.exe gsplnk.exe bigsrec.exe $d/
+            cp gspa.exe gsplnk.exe bigsrec.exe preasm.exe $d/
             7z a $d.zip $d >/dev/null
           else
-            cp gspa gsplnk bigsrec $d/
+            cp gspa gsplnk bigsrec preasm $d/
             tar czf $d.tar.gz $d
           fi
       - uses: actions/upload-artifact@v6

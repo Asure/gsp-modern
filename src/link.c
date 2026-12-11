@@ -46,14 +46,38 @@ static void do_assign(Assign *as, u64 *dot, int in_section)
 void compute_symbols(void)
 {
     gsym_foreach(sym_addr_cb, NULL);
+    /* the C stack and heap sizes, for whichever of the two sections the inputs have */
+    static const char *const cs[2][2] = { { ".stack", "__STACK_SIZE" }, { ".sysmem", "__SYSMEM_SIZE" } };
+    for (int k = 0; k < 2; k++)
+        for (size_t i = 0; i < g_outsecs.n; i++) {
+            OSec *os = g_outsecs.v[i];
+            if (os->size && !strcmp(os->name, cs[k][0])) define_abs(cs[k][1], stack_heap_bytes(cs[k][0]));
+        }
     /* linker-provided symbols (not in relocatable output) */
-    if (!g_opt.reloc_out) {
-    if (g_bss)  { define_abs(".bss", g_bss->vaddr);   define_abs("end", g_bss->vaddr + g_bss->size); }
-    if (g_text) { define_abs(".text", g_text->vaddr); define_abs("etext", g_text->vaddr + g_text->size); }
-    if (g_data) { define_abs(".data", g_data->vaddr); define_abs("edata", g_data->vaddr + g_data->size); }
-    { GSym *x; if (g_bss) { if ((x = gsym_lookup(".bss")) && x->linker_defined) x->los = g_bss; if ((x = gsym_lookup("end")) && x->linker_defined) x->los = g_bss; }
-      if (g_text) { if ((x = gsym_lookup(".text")) && x->linker_defined) x->los = g_text; if ((x = gsym_lookup("etext")) && x->linker_defined) x->los = g_text; }
-      if (g_data) { if ((x = gsym_lookup(".data")) && x->linker_defined) x->los = g_data; if ((x = gsym_lookup("edata")) && x->linker_defined) x->los = g_data; } }
+    if (!g_opt.reloc_out || g_opt.absolute) {
+    /* in output-section order, as the original lists them */
+    for (size_t i = 0; i < g_outsecs.n; i++) {
+        OSec *os = g_outsecs.v[i];
+        const char *n1 = NULL, *n2 = NULL;
+        if (os == g_text) { n1 = ".text"; n2 = "etext"; }
+        else if (os == g_data) { n1 = ".data"; n2 = "edata"; }
+        else if (os == g_bss) { n1 = ".bss"; n2 = "end"; }
+        else if (g_opt.auto_init == 1 && !strcmp(os->name, ".cinit")) n1 = "cinit";
+        else continue;
+        GSym *x;
+        define_abs(n1, os->vaddr);
+        if ((x = gsym_lookup(n1)) && x->linker_defined) x->los = os;
+        if (n2) { define_abs(n2, os->vaddr + os->size); if ((x = gsym_lookup(n2)) && x->linker_defined) x->los = os; }
+    }
+    if (g_opt.auto_init) {
+        int table = 0;
+        for (size_t i = 0; i < g_outsecs.n; i++) table |= !strcmp(((OSec *)g_outsecs.v[i])->name, ".cinit");
+        if (g_opt.auto_init == 2 || !table) define_abs("cinit", (u64)(i64)-1);
+    }
+    }
+    if (g_opt.auto_init) {
+        if (g_opt.entry && strcmp(g_opt.entry, "_c_int00")) lnk_warn("entry point other than _c_int00 specified");
+        else { GSym *e = gsym_lookup("_c_int00"); if (!e || !e->defined) { lnk_warn("entry point symbol _c_int00 undefined"); g_opt.list_c_int00 = 1; } }
     }
     /* assignments in SECTIONS (in output order), then top-level ones */
     for (size_t i = 0; i < g_outsecs.n; i++) {

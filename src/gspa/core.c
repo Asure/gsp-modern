@@ -60,13 +60,34 @@ Sym **sym_order; int nsyms_total; static int cap_order;
 static unsigned shash(const char *s) { unsigned h = 5381; while (*s) h = h * 33 + (unsigned char)*s++; return h % HSIZE; }
 static int ord_ctr; extern int g_walk_id_get(void);
 static Sym *touch(Sym *s) { if (s && !s->oset && g_walk_id_get() == 1) { s->oset = 1; s->order = ord_ctr++; } return s; }
+int g_block;
+static const char *local_name(const char *name, char *buf) {   /* $n -> $n?block */
+    if (!g_block || name[0] != '$' || !isdigit((unsigned char)name[1]) || name[2]) return name;
+    sprintf(buf, "%s?%d", name, g_block); return buf;
+}
+/* -c: symbols are kept in upper case, as the original writes them (names of its own start with '.') */
+static const char *fold(const char *name) {
+    static char buf[1024];
+    if (!g_icase || name[0] == '.') return name;
+    size_t i = 0;
+    for (; name[i] && i < sizeof buf - 1; i++) buf[i] = (char)toupper((unsigned char)name[i]);
+    buf[i] = 0;
+    return buf;
+}
+/* -d NAME[=value] */
+void sym_predefine(const char *name, i64 val) {
+    Sym *s = sym_get(name);
+    s->kind = SY_EQU; s->is_def = 1; s->val = val; s->rel = 0; s->sect = -1; s->defidx = -1; s->nosym = 1;
+}
 Sym *sym_find(const char *name) {
+    char lb[32]; name = local_name(fold(name), lb);
     for (Sym *s = htab[shash(name)]; s; s = s->hnext) if (!strcmp(s->name, name)) return s;
     return NULL;
 }
 Sym *sym_get(const char *name) {
     Sym *s = sym_find(name);
     if (s) return s;
+    char lb[32]; name = local_name(fold(name), lb);
     s = xcalloc(1, sizeof *s); s->name = xstrdup(name); s->sect = -1; s->order = (1 << 29) + nsyms_total; s->defidx = 1 << 30;
     unsigned h = shash(name); s->hnext = htab[h]; htab[h] = s;
     if (nsyms_total == cap_order) { cap_order = cap_order ? cap_order * 2 : 256; sym_order = xrealloc(sym_order, cap_order * sizeof *sym_order); }
@@ -130,7 +151,7 @@ static Val sym_val(const char *name, EP *e) {
     Val r = vabs(0);
     { i64 rv; if ((!s || (!s->is_def && s->kind != SY_EQU && !s->is_ref)) && reg_symval(name, &rv)) { r.v = rv; return r; } }
     if (!s) { s = sym_get(name); }
-    if (s->kind == SY_LABEL && s->is_def) { if (s->stamp != g_walk_id_get()) expr_stale_seen = 1; r.k = V_REL; r.v = s->val; r.sect = s->sect; if (s->dotlabel && s->is_glob) r.sym = s; return r; }
+    if (s->kind == SY_LABEL && s->is_def) { if (s->stamp != g_walk_id_get()) expr_stale_seen = 1; r.k = V_REL; r.v = s->val; r.sect = s->sect; if (s->dotlabel) r.sym = s; return r; }
     if (s->kind == SY_EQU) {
         if (g_cur_idx_get() >= 0 && g_cur_idx_get() < s->defidx) { expr_undef_seen = 1; }
         if (s->alias) { r.k = V_EXT; r.v = s->val; r.sym = s->alias; return r; }
@@ -284,6 +305,15 @@ static Val parse_primary(EP *e) {
             if (!strcmp(fn, "lastch")) return vabs(an ? (unsigned char)arg[an - 1] : 0);
             e->bad = 8; return r;
         }
+    }
+    if (*p == '>' && g_oldhex && isxdigit((unsigned char)p[1])) {   /* a '>' where a value is expected */
+        i64 v = 0;
+        for (p++; isalnum((unsigned char)*p); p++) {
+            int c = tolower((unsigned char)*p);
+            if (!isxdigit(c)) { e->bad = 9; return r; }
+            v = v * 16 + (isdigit(c) ? c - '0' : c - 'a' + 10);
+        }
+        e->p = p; return vabs(v);
     }
     if (isdigit((unsigned char)*p)) {
         i64 v; if (!parse_number(e, &v)) { if (!e->bad) e->bad = 9; return r; }

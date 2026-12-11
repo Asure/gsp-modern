@@ -3,6 +3,7 @@
 #include "gsplnk.h"
 #include <stdlib.h>
 #include <ctype.h>
+#include <strings.h>
 
 Options g_opt;
 OSecVec g_sections;
@@ -101,7 +102,13 @@ static void lex_next_raw(Lexer *L)
         char *tmp = xstrndup(b + p, q - p);
         char *end;
         i64 v;
-        if (tmp[0] == '0' && (tmp[1] == 'x' || tmp[1] == 'X')) v = (i64)strtoull(tmp, &end, 16);
+        size_t tl = strlen(tmp);
+        int suffix = tl > 1 && (tmp[tl - 1] == 'h' || tmp[tl - 1] == 'H') ? 16 : tl > 1 && (tmp[tl - 1] == 'q' || tmp[tl - 1] == 'Q') ? 8 : 0;
+        if (suffix && !(tmp[0] == '0' && (tmp[1] == 'x' || tmp[1] == 'X'))) {   /* 0FFh, 100q */
+            v = (i64)strtoull(tmp, &end, suffix);
+            if (end == tmp + tl - 1) end++;
+        }
+        else if (tmp[0] == '0' && (tmp[1] == 'x' || tmp[1] == 'X')) v = (i64)strtoull(tmp, &end, 16);
         else if (tmp[0] == '0' && tmp[1]) v = (i64)strtoull(tmp, &end, 8);
         else v = (i64)strtoull(tmp, &end, 10);
         if (*end == 'k' || *end == 'K') { v <<= 10; end++; }
@@ -256,11 +263,19 @@ static i64 const_expr(Lexer *L)
 }
 
 /* --------------------------------------------------------------- options */
-static const char *k_arg_opts = "efomiluk";
+static char lc(char c) { return (char)tolower((unsigned char)c); }
+static const char *k_arg_opts = "efomilu";
 
 static i64 parse_numtext(const char *s, int *ok)
 {
     char *end;
+    size_t len = strlen(s);
+    int suffix = len > 1 && (s[len - 1] == 'h' || s[len - 1] == 'H') ? 16 : len > 1 && (s[len - 1] == 'q' || s[len - 1] == 'Q') ? 8 : 0;
+    if (suffix && !(s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))) {
+        unsigned long long w = strtoull(s, &end, suffix);
+        *ok = end == s + len - 1;
+        return (i64)w;
+    }
     int base = 10;
     if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) base = 16;
     else if (s[0] == '0' && s[1]) base = 8;
@@ -283,14 +298,16 @@ static void opt_apply(const char *name, const char *arg)
     else if (!strcmp(name, "m")) g_opt.mapfile = xstrdup(arg);
     else if (!strcmp(name, "s")) g_opt.strip = 1;
     else if (!strcmp(name, "r")) g_opt.reloc_out = 1;
-    else if (!strcmp(name, "a")) { /* absolute output (default) */ }
-    else if (!strcmp(name, "ar")) g_opt.reloc_out = 1;
-    else if (!strcmp(name, "c")) g_opt.auto_init = 1;
-    else if (!strcmp(name, "cr")) g_opt.auto_init = 2;
+    else if (!strcmp(name, "a")) g_opt.absolute = 1;                    /* with -r: define linker symbols */
+    else if (!strcmp(name, "ar")) g_opt.reloc_out = g_opt.absolute = 1;
+    else if (!strcmp(name, "h")) g_opt.hide = 1;
+    else if (!strcmp(name, "k")) g_opt.noalign = 1;
+    /* -c, -cr and -u list their symbols in command-line order */
+    else if (!strcmp(name, "c")) { g_opt.auto_init = 1; gsym_enter("_c_int00"); }
+    else if (!strcmp(name, "cr")) { g_opt.auto_init = 2; gsym_enter("_c_int00"); }
     else if (!strcmp(name, "q")) g_opt.quiet = 1;
-    else if (!strcmp(name, "w")) g_opt.warn_ext = 1;
     else if (!strcmp(name, "x")) { /* libraries are always rescanned */ }
-    else if (!strcmp(name, "u")) VPUSH(g_undef_syms, xstrdup(arg));
+    else if (!strcmp(name, "u")) { VPUSH(g_undef_syms, xstrdup(arg)); gsym_enter(arg); }
     else if (!strcmp(name, "i")) VPUSH(g_incdirs, xstrdup(arg));
     else if (!strcmp(name, "l")) {
         char *n = xmalloc(strlen(arg) + 3);
@@ -299,8 +316,7 @@ static void opt_apply(const char *name, const char *arg)
     }
     else if (!strcmp(name, "heap")) { g_opt.have_heap = 1; g_opt.heap_size = (u64)parse_numtext(arg, &ok); }
     else if (!strcmp(name, "stack")) { g_opt.have_stack = 1; g_opt.stack_size = (u64)parse_numtext(arg, &ok); }
-    else if (!strcmp(name, "b") || !strcmp(name, "g") || !strcmp(name, "h") || !strcmp(name, "v")
-             || !strcmp(name, "n") || !strcmp(name, "p") || !strcmp(name, "t") || !strcmp(name, "k")) { }
+    else if (!strcmp(name, "d") || !strcmp(name, "n") || !strcmp(name, "v")) { /* no effect on the output */ }
     else lnk_error("unrecognized option: -%s", name);
 }
 
@@ -316,6 +332,11 @@ static void handle_option(Lexer *L)
     char *name = xstrdup(L->tok == T_NAME ? L->text : "?");
     next(L);
     char *arg = NULL;
+    /* option names are not case sensitive (their arguments are) */
+    char low[8] = {0};
+    for (int i = 0; i < 7 && name[i]; i++) low[i] = lc(name[i]);
+    if (strlen(name) < 8 && opt_is_named(low)) strcpy(name, low);
+    else name[0] = lc(name[0]);
     if (!opt_is_named(name) && strlen(name) > 1 && strchr(k_arg_opts, name[0])) {
         arg = xstrdup(name + 1); name[1] = 0;                /* -ofile, -lLIB */
     }
@@ -326,7 +347,7 @@ static void handle_option(Lexer *L)
         else lnk_error("missing argument on -%s", name);
     }
     if (!opt_is_named(name) && strlen(name) > 1 && !strchr(k_arg_opts, name[0])) {
-        for (const char *p = name; *p; p++) { char one[2] = { *p, 0 }; opt_apply(one, NULL); }   /* -rs */
+        for (const char *p = name; *p; p++) { char one[2] = { lc(*p), 0 }; opt_apply(one, NULL); }   /* -rs */
     } else if (!needs || arg) opt_apply(name, arg);
     free(name);
 }
@@ -648,20 +669,21 @@ void cmd_parse_args(int argc, char **argv)
         if (a[0] == '-' && a[1]) {
             char *name = a + 1;
             char nm[16]; char *arg = NULL;
-            if (!strncmp(name, "heap", 4) || !strncmp(name, "stack", 5)) {
-                int l = name[0] == 'h' ? 4 : 5; memcpy(nm, name, l); nm[l] = 0;
+            if (!strncasecmp(name, "heap", 4) || !strncasecmp(name, "stack", 5)) {
+                int l = lc(name[0]) == 'h' ? 4 : 5; for (int k = 0; k < l; k++) nm[k] = lc(name[k]);
+                nm[l] = 0;
                 arg = name[l] ? name + l : (i + 1 < argc ? argv[++i] : NULL);
                 if (!arg) { lnk_error("missing argument on -%s", nm); continue; }
                 opt_apply(nm, arg);
-            } else if (!strcmp(name, "ar") || !strcmp(name, "cr")) opt_apply(name, NULL);
-            else if (strchr(k_arg_opts, name[0])) {
-                nm[0] = name[0]; nm[1] = 0;
+            } else if (!strcasecmp(name, "ar") || !strcasecmp(name, "cr")) opt_apply(lc(name[0]) == 'a' ? "ar" : "cr", NULL);
+            else if (strchr(k_arg_opts, lc(name[0]))) {
+                nm[0] = lc(name[0]); nm[1] = 0;
                 if (name[1]) arg = name + 1;
                 else if (i + 1 < argc) arg = argv[++i];
                 else { lnk_error("missing argument on -%s", nm); continue; }
                 opt_apply(nm, arg);
             } else {
-                for (const char *p = name; *p; p++) { char one[2] = { *p, 0 }; opt_apply(one, NULL); }
+                for (const char *p = name; *p; p++) { char one[2] = { lc(*p), 0 }; opt_apply(one, NULL); }
             }
         } else add_input(a);
     }

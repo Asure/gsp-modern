@@ -3,7 +3,7 @@
 
 int g_szchg, g_szimm; extern u64 g_pc; extern int g_pc_sect; extern int g_walk_emit, g_changed;
 static int walk_id; int g_cur_idx = -1;
-char **g_files; int g_nfiles; long long g_end_pad = -1;
+char **g_files; int *g_filepos; int g_nfiles; long long g_end_pad = -1;
 int g_cur_idx_get(void) { return g_cur_idx; }
 int g_walk_id_get(void) { return walk_id; }
 
@@ -43,7 +43,7 @@ void emit_bits(u64 value, int nbits) {
     sc->bits += nbits;
 }
 
-static void add_reloc(u32 vaddr, int tsect, Sym *tsym, u16 type) {
+void add_reloc(u32 vaddr, int tsect, Sym *tsym, u16 type) {
     Section *sc = &sects[cur_sect];
     if (sc->nrel == sc->caprel) { sc->caprel = sc->caprel ? sc->caprel * 2 : 64; sc->rel = xrealloc(sc->rel, sc->caprel * sizeof *sc->rel); }
     Reloc *r = &sc->rel[sc->nrel++]; r->vaddr = vaddr; r->tsect = tsect; r->tsym = tsym; r->type = type; r->symndx = 0; r->lab = NULL;
@@ -70,6 +70,98 @@ void emit_value_neg(Val *v) {
 }
 
 /* ------------------------------------------------------------------ */
+int g_ndefs;
+typedef struct Tag { char *name; i64 size; int n; char **member; i64 *off; struct Tag *next; } Tag;
+static Tag *tags, *cur_tag;
+static int in_struct; static i64 s_off, s_base;
+
+static Tag *tag_find(const char *name) {
+    for (Tag *t = tags; t; t = t->next) if (!strcmp(t->name, name)) return t;
+    return NULL;
+}
+static Sym *struct_const(const char *name, i64 val, int rel, int sect, int pre) {
+    Sym *s = sym_decl(name);
+    if (!s->is_def) s->defidx = pre ? nstmts : g_cur_idx;
+    if (!pre) { DEFINED(s); s->stamp = walk_id; }
+    s->kind = SY_EQU; s->is_def = 1; s->alias = NULL; s->val = val; s->rel = rel; s->sect = rel ? sect : -1;
+    return s;
+}
+static void struct_member(const char *name, i64 off, int pre) {
+    Tag *t = cur_tag;
+    if (!t->name[0]) { struct_const(name, off, 0, -1, pre); return; }    /* no tag: a plain constant */
+    char full[600]; snprintf(full, sizeof full, "%s.%s", t->name, name);
+    struct_const(full, off, 0, -1, pre)->nosym = 1;
+    t->member = xrealloc(t->member, (t->n + 1) * sizeof *t->member); t->off = xrealloc(t->off, (t->n + 1) * sizeof *t->off);
+    t->member[t->n] = xstrdup(name); t->off[t->n++] = off - s_base;
+}
+static void first_word(const char *args, char *out, size_t n) {
+    size_t k = 0; if (args) while (args[k] && args[k] != ',' && args[k] != ';' && !isspace((unsigned char)args[k]) && k < n - 1) { out[k] = args[k]; k++; }
+    out[k] = 0;
+}
+static i64 count_of(const char *args, i64 dflt) {
+    Val v; const char *end;
+    if (!args || !*args || !expr_eval(args, &end, &v, 0)) return dflt;
+    return v.v;
+}
+/* Structure definitions emit nothing; they only name offsets.  Runs while reading the
+   source (pre=1, so .if can use the names) and again on every walk.  1 = line consumed. */
+int struct_stmt(Stmt *st, int pre) {
+    const char *d = st->op;
+    if (d && !strcasecmp(d, ".struct")) {
+        cur_tag = xcalloc(1, sizeof *cur_tag); cur_tag->name = xstrdup(st->label ? st->label : "");
+        cur_tag->next = tags; tags = cur_tag;
+        in_struct = 1; s_off = s_base = count_of(st->args, 0);
+        st->in_struct = 1; st->soff = s_off; return 1;
+    }
+    if (d && !strcasecmp(d, ".tag")) {
+        char nm[256]; first_word(st->args, nm, sizeof nm);
+        Tag *t = tag_find(nm);
+        if (!t) { if (!pre) err("UNDEFINED SYMBOL"); return 1; }
+        if (in_struct) {
+            st->in_struct = 1; st->soff = s_off;
+            if (st->label) {
+                struct_member(st->label, s_off, pre);
+                for (int i = 0; i < t->n; i++) { char sub[600]; snprintf(sub, sizeof sub, "%s.%s", st->label, t->member[i]); struct_member(sub, s_off + t->off[i], pre); }
+            }
+            s_off += t->size;
+        } else if (st->label) {                 /* NAME .tag T: NAME.member for something already defined */
+            Sym *base = sym_find(st->label);
+            if (!base || !base->is_def) { if (!pre) err("UNDEFINED SYMBOL"); return 1; }
+            for (int i = 0; i < t->n; i++) {
+                char full[600]; snprintf(full, sizeof full, "%s.%s", st->label, t->member[i]);
+                i64 val = base->val; int rel = base->rel, sect = base->sect;
+                struct_const(full, val + t->off[i], rel, sect, pre)->nosym = 1;
+            }
+        }
+        return 1;
+    }
+    if (!in_struct) return 0;
+    if (d && !strcasecmp(d, ".endstruct")) {
+        in_struct = 0; cur_tag->size = s_off - s_base;
+        if (cur_tag->name[0]) { Sym *s = struct_const(cur_tag->name, s_base, 0, -1, pre); s->is_tag = 1; s->tagsize = cur_tag->size; }
+        if (st->label) struct_const(st->label, s_off, 0, -1, pre);
+        st->in_struct = 1; st->soff = s_off; return 1;
+    }
+    i64 size;
+    if (!d) { if (!st->label) return 0; size = 0; }
+    else if (!strcasecmp(d, ".byte")) size = 8 * count_of(st->args, 1);
+    else if (!strcasecmp(d, ".word") || !strcasecmp(d, ".int") || !strcasecmp(d, ".half") || !strcasecmp(d, ".hword")) size = 16 * count_of(st->args, 1);
+    else if (!strcasecmp(d, ".long") || !strcasecmp(d, ".float")) size = 32 * count_of(st->args, 1);
+    else if (!strcasecmp(d, ".field")) size = count_of(st->args, 32);
+    else if (!strcasecmp(d, ".space")) size = count_of(st->args, 0);
+    else if (!strcasecmp(d, ".string")) {
+        size = 0; int q = 0;
+        for (const char *p = st->args ? st->args : ""; *p && (q || *p != ';'); p++) { if (*p == '"') q = !q; else if (q) size += 8; }
+    }
+    else if (!strcasecmp(d, ".even")) { s_off = (s_off + 15) & ~(i64)15; st->in_struct = 1; st->soff = s_off; return 1; }
+    else return 0;
+    st->in_struct = 1; st->soff = s_off;
+    if (st->label) struct_member(st->label, s_off, pre);
+    s_off += size;
+    return 1;
+}
+static void struct_reset(void) { tags = cur_tag = NULL; in_struct = 0; }
+
 static void define_label(Stmt *st, const char *name) {
     Sym *s = sym_decl(name);
     if (g_walk_emit && s->stamp == walk_id && s->is_def) { err("DUPLICATE DEFINITION"); return; }
@@ -77,7 +169,7 @@ static void define_label(Stmt *st, const char *name) {
     i64 val = (i64)sects[cur_sect].bits;
     if (s->is_def && s->kind == SY_LABEL && (s->val != val || s->sect != cur_sect)) g_changed = 1;
     s->pval = s->is_def ? s->val : val;
-    s->kind = SY_LABEL; s->sect = cur_sect; s->val = val; s->is_def = 1; s->stamp = walk_id; s->rel = 1;
+    s->kind = SY_LABEL; s->sect = cur_sect; s->val = val; s->is_def = 1; DEFINED(s); s->stamp = walk_id; s->rel = 1;
     (void)st;
 }
 
@@ -98,13 +190,14 @@ static void do_equ(Stmt *st) {
     Val v; const char *end;
     expr_undef_seen = 0;
     Sym *s = sym_decl(st->label);
+    DEFINED(s);
     if (!expr_eval(st->args, &end, &v, 0)) return;
     if (expr_undef_seen && !g_walk_emit && s->is_def) return;   /* keep previous value */
-    if (v.k == V_EXT) { if (s->is_ref) { if (g_walk_emit) err("CANNOT EQUATE AN EXTERNAL TO AN EXTERNAL"); return; } s->kind = SY_EQU; s->is_def = 1; s->stamp = walk_id; s->val = v.v; s->alias = v.sym; s->rel = 0; return; }
+    if (v.k == V_EXT) { if (s->is_ref) { if (g_walk_emit) err("CANNOT EQUATE AN EXTERNAL TO AN EXTERNAL"); return; } s->kind = SY_EQU; s->is_def = 1; DEFINED(s); s->stamp = walk_id; s->val = v.v; s->alias = v.sym; s->rel = 0; return; }
     s->alias = NULL;
     if (s->is_def && s->kind == SY_EQU && (s->val != v.v)) { /* redefinable (.set) */ }
     if (s->defidx > g_cur_idx && s->defidx == (1 << 30)) s->defidx = g_cur_idx;
-    s->kind = SY_EQU; s->is_def = 1; s->stamp = walk_id;
+    s->kind = SY_EQU; s->is_def = 1; DEFINED(s); s->stamp = walk_id;
     s->val = v.v; s->rel = v.k == V_REL; s->sect = v.k == V_REL ? v.sect : -1;
 }
 
@@ -214,7 +307,7 @@ static void directive(Stmt *st) {
                 i64 val = (i64)sects[si].bits;
                 if (s->is_def && s->kind == SY_LABEL && (s->val != val || s->sect != si)) g_changed = 1;
                             s->pval = s->is_def ? s->val : val;
-                s->kind = SY_LABEL; s->sect = si; s->val = val; s->is_def = 1; s->stamp = walk_id; s->rel = 1;
+                s->kind = SY_LABEL; s->sect = si; s->val = val; s->is_def = 1; DEFINED(s); s->stamp = walk_id; s->rel = 1;
             }
         }
         sects[si].bits += (u64)size;
@@ -266,12 +359,21 @@ static void directive(Stmt *st) {
     if (!strcmp(d, ".file")) {
         char *nm = xstrdup(st->args); int l = (int)strlen(nm);
         if (l >= 2 && (nm[0] == '"' || nm[0] == '\'')) { nm[l - 1] = 0; memmove(nm, nm + 1, l - 1); }
-        if (g_walk_emit) { g_files = xrealloc(g_files, (g_nfiles + 1) * sizeof *g_files); g_files[g_nfiles++] = xstrdup(nm); }
+        if (g_walk_emit) { g_files = xrealloc(g_files, (g_nfiles + 1) * sizeof *g_files); g_filepos = xrealloc(g_filepos, (g_nfiles + 1) * sizeof *g_filepos); g_filepos[g_nfiles] = 2 * g_cur_idx + 1; g_files[g_nfiles++] = xstrdup(nm); }
         free(g_filename); g_filename = nm; return;
     }
     if (!strcmp(d, ".include")) { if (g_walk_emit) err("COPY FILE OPEN ERROR"); return; }
     if (!strcmp(d, ".mlib")) { if (g_walk_emit) err("CANNOT OPEN LIBRARY"); return; }
     if (!strcmp(d, ".if")) { if (g_walk_emit) { Val v; const char *en; expr_eval(st->args ? st->args : "", &en, &v, 0); } return; }
+    if (!strcmp(d, ".emsg") || !strcmp(d, ".wmsg") || !strcmp(d, ".mmsg")) {
+        if (!g_walk_emit) return;
+        const char *a = st->args ? st->args : "";
+        int quoted = *a == '"', len = quoted ? (int)strcspn(a + 1, "\"") : 1;
+        printf("\"%s\" line %d: ** USER %s **\n  %.*s\n\n", st->file, st->line, d[1] == 'e' ? "ERROR" : d[1] == 'w' ? "WARNING" : "MESSAGE", len, quoted ? a + 1 : " ");
+        if (d[1] == 'e') g_errors++; else if (d[1] == 'w') g_warnings++;
+        if (!quoted) err("STRING REQUIRED");
+        return;
+    }
     /* listing/format/debug directives: ignored */
     static const char *ign[] = { ".option", ".width", ".title", ".mnolist", ".mlist", ".list", ".nolist", ".page", ".length", ".tab",
         ".sslist", ".ssnolist", ".fclist", ".fcnolist", ".version", ".sym", ".stag", ".etag", ".utag", ".member", ".eos", ".func", ".endfunc",
@@ -283,6 +385,7 @@ static void directive(Stmt *st) {
 void walk(int emit) {
     sections_init();
     walk_id++;
+    struct_reset(); g_block = 0;
     g_walk_emit = emit; g_quiet_err = !emit; g_changed = 0;
     for (int i = 0; i < nsects; i++) {
         Section *sc = &sects[i];
@@ -298,6 +401,8 @@ void walk(int emit) {
         cur_stmt = st; g_cur_idx = i;
         g_pc = sects[cur_sect].bits; g_pc_sect = cur_sect;
         st->sect = cur_sect; st->paddr = st->addr; st->addr = g_pc;
+        if (struct_stmt(st, 0)) { st->size = 0; continue; }
+        if (st->op && (!strcasecmp(st->op, ".newblock") || !strcasecmp(st->op, ".text") || !strcasecmp(st->op, ".data") || !strcasecmp(st->op, ".sect"))) g_block++;
         int is_equ = st->op && (!strcasecmp(st->op, ".set") || !strcasecmp(st->op, ".equ"));
         int is_us = st->op && !strcasecmp(st->op, ".usect");
         if (st->op && !sects[cur_sect].is_bss && (sects[cur_sect].bits & 15)) {

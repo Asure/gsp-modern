@@ -3,6 +3,7 @@ build/
 /gsplnk
 /gspa
 /bigsrec
+/preasm
 *.exe
 tests/__pycache__/
 # original third-party DOS tools used only as a test oracle: supply your own copies

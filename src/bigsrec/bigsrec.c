@@ -15,7 +15,8 @@
  *           [-f ff] [-a] [-c part]        (command-line mode)
  *   bigsrec                               (interactive prompts on a terminal)
  *
- * Addresses are bit addresses (TMS340), exactly as in the original.
+ * Addresses are TMS340 bit addresses, byte addresses for S-record input, as in
+ * the original.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +25,7 @@
 #include <stdint.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 typedef uint8_t u8; typedef uint32_t u32; typedef uint64_t u64;
 
@@ -74,7 +76,7 @@ static u8 *read_file(const char *name, size_t *len) {
 /* image buffer: sparse list of byte extents (addresses are byte addresses
  * relative to the 32-bit bit-address space / 8 -> use 64-bit) */
 typedef struct { u64 addr; size_t len; u8 *data; } Extent;
-typedef struct { Extent *e; int n, cap; u64 lo, hi; } Image;
+typedef struct { Extent *e; int n, cap; u64 lo, hi; int coff, bits; } Image;
 
 static void img_add(Image *im, u64 baddr, const u8 *d, size_t len) {
     if (!len) return;
@@ -150,8 +152,8 @@ static int load_input(Image *im, const char *name) {
     if (!d) { printf("** cannot open %s\n", name); return -1; }
     printf("processing %s as ", name);
     int r;
-    if (n >= 2 && rd16(d) == 0x90 && !ends(name, ".mot")) { printf("a COFF file.\n"); r = load_coff(im, d, n, name); }
-    else if (ends(name, ".irw") || ends(name, ".lod")) { printf("a Raw Image file.\n"); r = load_irw(im, d, n); }
+    if (n >= 2 && rd16(d) == 0x90 && !ends(name, ".mot")) { printf("a COFF file.\n"); r = load_coff(im, d, n, name); im->coff = im->bits = 1; }
+    else if (ends(name, ".irw") || ends(name, ".lod")) { printf("a Raw Image file.\n"); r = load_irw(im, d, n); im->bits = 1; }
     else { printf("an S-record file.\n"); r = load_srec(im, d, n); }
     free(d);
     return r;
@@ -172,9 +174,10 @@ static char *getl(const char *prompt, const char *def) {
     return p;
 }
 
-/* image bytes -> window */
-static void fill_window(const Image *im, u64 base, u8 *win, u64 wlen, u8 fill, int *any) {
+/* image bytes -> window; `used` marks the bytes that came from an input */
+static void fill_window(const Image *im, u64 base, u8 *win, u8 *used, u64 wlen, u8 fill, int *any) {
     memset(win, fill, wlen);
+    memset(used, 0, wlen);
     *any = 0;
     for (int k = 0; k < im->n; k++) {
         const Extent *x = &im->e[k];
@@ -182,15 +185,31 @@ static void fill_window(const Image *im, u64 base, u8 *win, u64 wlen, u8 fill, i
         u64 s = x->addr < base ? base : x->addr;
         u64 e = x->addr + x->len > base + wlen ? base + wlen : x->addr + x->len;
         memcpy(win + (s - base), x->data + (s - x->addr), e - s);
+        memset(used + (s - base), 1, e - s);
         *any = 1;
     }
 }
 
-static void hex_tag(char *t, u64 offbits, int chipkb, int I) {
-    u64 win = (u64)chipkb * 1024 * I;
-    int sh = win >= (1u << 20) ? 23 : (chipkb <= 32 ? 16 : 20);
-    sprintf(t, "%02x", (unsigned)((offbits >> sh) & 0xff));
+/* The two characters after the name.  As the original: the byte offset without
+ * its low byte (one more bit for bit-addressed input), shifted a hex digit for
+ * each digit of size*interleave/4.  Parts 4 and 19-22 use the part number.
+ * Chips over 256 KB, which the original cannot write, take one more digit at
+ * 1 MB of data per set. */
+static void hex_tag(char *t, u64 offbytes, int chipkb, int I, int bits, int part) {
+    if (part == 4 || (part >= 19 && part <= 22)) { sprintf(t, "%02d", part); return; }
+    if (chipkb > 256) {
+        u64 offbits = offbytes * 8;
+        int sh = (u64)chipkb * 1024 * I >= (1u << 20) ? 23 : 20;
+        sprintf(t, "%02x", (unsigned)((offbits >> sh) & 0xff));
+        return;
+    }
+    u64 x = offbytes >> (bits ? 9 : 8);
+    for (int k = chipkb * I / 4; k; k >>= 4) x >>= 4;
+    sprintf(t, "%02x", (unsigned)(x & 0xff));
 }
+
+/* the original's default size: the data from the offset on, in 2 KB steps */
+static int def_kb(u64 bytes) { u64 n = (bytes + 2047) / 2048; return n ? (int)n * 2 : 2; }
 
 static int pow2kb(u64 bytes) { u64 kb = (bytes + 1023) / 1024, p = 1; while (p < kb) p <<= 1; return p < 2 ? 2 : (int)p; }
 
@@ -213,36 +232,153 @@ static char *stem(const char *name) {
     return s;
 }
 
-static void write_chip(const u8 *win, u64 wlen, int I, int r, int chipkb, const char *path) {
+static void write_chip(const u8 *buf, u64 n, const char *path) {
     char *p = resolve_path(path);
     FILE *f = fopen(p, "wb");
     if (!f) die("cannot open", path);
-    u64 n = (u64)chipkb * 1024;
-    u8 *buf = malloc(n);
-    for (u64 j = 0; j < n; j++) buf[j] = win[j * I + r];
     if (fwrite(buf, 1, n, f) != n) die("error writing out file", NULL);
-    fclose(f); free(buf); free(p);
-    (void)wlen;
+    fclose(f); free(p);
+}
+
+/* ------------------------------------------------------------------ */
+/* checksum patching (the "Checksum calculation (part number)" question)  */
+#define CK_GSP 34010
+
+static int ck_valid(int c) {
+    static const int ok[] = { 0, 4, 19, 20, 21, 22, 26, 27, CK_GSP };
+    for (size_t i = 0; i < sizeof ok / sizeof *ok; i++) if (c == ok[i]) return 1;
+    return 0;
+}
+
+/* patch listing for the .PAT file */
+static char *pat; static size_t patlen, patcap;
+static void pat_add(const char *t) {
+    size_t n = strlen(t);
+    if (patlen + n + 1 > patcap) { patcap = (patlen + n + 1) * 2; pat = realloc(pat, patcap); }
+    memcpy(pat + patlen, t, n + 1); patlen += n;
+}
+static void pat_note(const char *msg, u32 addr) {
+    char t[160]; snprintf(t, sizeof t, "\n*\n*       %s%x\n*", msg, (unsigned)addr); pat_add(t);
+}
+static void pat_fail(const char *msg, u32 addr) {
+    pat_note(msg, addr);
+    printf("\n*\n*       %s%X\n*\n", msg, (unsigned)addr);
+}
+
+/* 8-bit sum; `ripple` adds from the top down with end-around carry */
+static unsigned ck_sum(const u8 *p, size_t n, int ripple) {
+    unsigned sum = 0, carry = 0;
+    if (!ripple) { while (n) sum += p[--n]; return sum & 0xff; }
+    while (n) { sum += p[--n] + carry; carry = sum > 0xff; if (carry) sum -= 0x100; }
+    return sum;
+}
+
+/* make one bank sum to `want` by changing a byte that no input filled */
+static void ck_bank(u8 *p, const u8 *used, size_t len, u32 addr, unsigned want, int ripple) {
+    unsigned sum = ck_sum(p, len, ripple);
+    if (sum == want) { pat_note("no patch necessary for $", addr); return; }
+    size_t k = 0; while (k < len && used[k]) k++;
+    if (k == len) { pat_fail("No un-used bytes in $", addr); return; }
+    u8 v = (u8)(want - sum + 0xff);
+    p[k] = v;
+    if (ck_sum(p, len, ripple) != want) {
+        p[k] = ++v;
+        if (ck_sum(p, len, ripple) != want) { pat_fail("could not patch..check for $80 start - $", addr); return; }
+    }
+    char t[96]; snprintf(t, sizeof t, "\n        org    $%x\n        fcb    $%x\n", (unsigned)(addr + k), v); pat_add(t);
+}
+
+static void ck_pinball(u8 *chip, const u8 *used, size_t n, u64 base, int part) {
+    size_t bank; unsigned want, rest;
+    switch (part) {
+    case 4:  bank = 0x8000; want = rest = 0xb0; break;
+    case 19: bank = 0x8000; want = rest = 0xaf; break;
+    case 20: bank = 0x8000; want = rest = 0xae; break;
+    case 21: bank = 0x4000; want = 0xa9; rest = 0xab; break;
+    case 22: bank = 0x4000; want = 0xa5; rest = 0xa7; break;
+    default: bank = 0x1000; want = rest = 0x80; break;      /* 26, 27 */
+    }
+    size_t off = base & 0x7ff ? 0x800 - (base & 0x7ff) : 0;
+    u32 addr = (u32)(base + off);
+    for (; off < n; off += bank) {
+        size_t len = off + bank <= n ? bank : n - off;
+        ck_bank(chip + off, used + off, len, addr, want, part >= 26);
+        want = rest; addr += (u32)bank;          /* U21/U22: only the first bank differs */
+    }
+}
+
+/* GSP style: the two chips that end at the top of memory carry both 16-bit
+ * byte sums and their complements, 0x44 bytes below the end */
+typedef struct { u8 *buf; size_t n; unsigned sum; char name[440]; } GspLow;
+
+static int ck_gsp(u8 *chip, size_t n, int r, GspLow *low, int *part) {
+    size_t at = n - 0x44;
+    if (memcmp(chip + at, "\xff\xff\0\0", 4)) {
+        printf("\n** checksum error: ROM %d patch area is not empty.", r); *part = 0; return 0;
+    }
+    unsigned sum = 0;
+    for (size_t k = 0; k < n; k++) sum += chip[k];
+    sum &= 0xffff;
+    printf("\nchecksum for part %d = %X", r, sum);
+    if (r == 0) { low->sum = sum; return 1; }
+    if (!low->buf) return 0;
+    unsigned c0 = 0xffff - low->sum, c1 = 0xffff - sum;
+    u8 *a = low->buf + at, *b = chip + at;
+    a[0] = (u8)low->sum;        a[1] = (u8)sum;        a[2] = (u8)c0;        a[3] = (u8)c1;
+    b[0] = (u8)(low->sum >> 8); b[1] = (u8)(sum >> 8); b[2] = (u8)(c0 >> 8); b[3] = (u8)(c1 >> 8);
+    write_chip(low->buf, low->n, low->name);
+    return 1;
+}
+
+static void save_pat(void) {
+    if (!patlen) return;
+    char *a = getl("\nName for Checksum Patch file (<CR> for none) [.PAT]: ", "");
+    if (!*a) return;
+    char name[4200];
+    const char *b = a, *q;
+    for (q = a; *q; q++) if (*q == '/' || *q == '\\' || *q == ':') b = q + 1;
+    snprintf(name, sizeof name, "%s%s", a, strchr(b, '.') ? "" : ".PAT");
+    char *p = resolve_path(name);
+    FILE *f = fopen(p, "wb");
+    free(p);
+    if (!f) { printf("\n** cannot open %s\n", name); return; }
+    printf("\nWriting patch source code to %s\n", name);
+    for (size_t k = 0; k < patlen; k++) { if (pat[k] == '\n') fputc('\r', f); fputc(pat[k], f); }
+    fputc(0x1a, f);
+    fclose(f);
 }
 
 typedef struct {
     u64 offset; int fill, I, R; int nin; char *ins[64];
-    int kb; char *cksum; char *names[16]; int nnames; int autom; int autom_flag;
+    int kb; int cksum; char *names[16]; int nnames; int autom; int autom_flag;
 } Job;
 
 static void run_window(const Image *im, Job *j, u64 off, int chipkb, char **prefix, int ask, int *any_out) {
     int typed_prev = 1;
     u64 wlen = (u64)chipkb * 1024 * j->I;
-    u8 *win = malloc(wlen);
+    u8 *win = malloc(wlen), *used = malloc(wlen);
     int any;
-    fill_window(im, off / 8, win, wlen, (u8)j->fill, &any);
+    fill_window(im, off / 8, win, used, wlen, (u8)j->fill, &any);
     any = im->n && im->hi > off / 8;               /* data at or above this offset */
     *any_out = any;
     if (ask && im->n && im->lo < off / 8) printf("** data below offset ignored.\n");
-    if (!any) { free(win); printf("** no data in file above that offset\n"); return; }
-    char tag[8]; hex_tag(tag, off, chipkb, j->I);
+    if (!any) { free(win); free(used); printf("** no data in file above that offset\n"); return; }
+    char tag[8]; hex_tag(tag, off / 8, chipkb, j->I, im->bits, j->cksum);
     int r0 = j->R == j->I ? 0 : j->R, r1 = j->R == j->I ? j->I : j->R + 1;
+    u64 n = (u64)chipkb * 1024;
+    u8 *buf = malloc(n), *mask = malloc(n);
+    GspLow low; memset(&low, 0, sizeof low);
+    if (j->cksum == CK_GSP && !im->coff) { printf("\n** Cannot calculate checksums for non-COFF file."); j->cksum = 0; }
+    int top = !(uint32_t)((off / 8 + wlen) * 8);      /* ends at FFFFFFFF */
+    if (j->cksum == CK_GSP && top && (j->I != 2 || j->R != j->I)) {
+        printf("\n** the 34010 checksum needs both files of an interleave of 2; nothing patched");
+        j->cksum = 0;
+    }
     for (int r = r0; r < r1; r++) {
+        for (u64 k = 0; k < n; k++) { buf[k] = win[k * j->I + r]; mask[k] = used[k * j->I + r]; }
+        int keep = 0;
+        if (j->cksum == CK_GSP) { if (top && n > 0x44) keep = ck_gsp(buf, n, r, &low, &j->cksum) && r == 0; }
+        else if (j->cksum) ck_pinball(buf, mask, n, off / 8, j->cksum);
         char ext[16];
         if (j->I == 1) strcpy(ext, "pp"); else if (j->I == 2) sprintf(ext, "%d", r); else sprintf(ext, "%02d", r);
         char *def_stem = !prefix[0] ? stem(j->ins[j->nin - 1]) : strdup(prefix[0]);
@@ -260,31 +396,61 @@ static void run_window(const Image *im, Job *j, u64 off, int chipkb, char **pref
         } else snprintf(defname, sizeof defname, "%s%s.%s", def_stem, tag, ext);
         free(prefix[0]); prefix[0] = def_stem;
         printf("\noutputting %dK (%dK bits) to %s\n", chipkb, chipkb * 8, defname);
-        write_chip(win, wlen, j->I, r, chipkb, defname);
+        write_chip(buf, n, defname);
+        if (keep) {                              /* patched when its partner is known */
+            low.buf = malloc(n); memcpy(low.buf, buf, n); low.n = n;
+            snprintf(low.name, sizeof low.name, "%s", defname);
+        }
     }
-    free(win);
+    free(low.buf); free(buf); free(mask); free(win); free(used);
 }
 
+static void print_help(FILE *f) {
+    fputs(
+    "bigsrec - split linked programs and images into EPROM files (replaces BIGSREC.EXE 5.20)\n"
+    "\n"
+    "usage: bigsrec -b ADDR [options] file...     command-line mode\n"
+    "       bigsrec < answers.lrn                 learn-file mode (same files as the DOS tool)\n"
+    "       bigsrec --interactive                 answer the questions by hand\n"
+    "\n"
+    "  file       linked .OUT (COFF), raw image (.IRW or .LOD) or S-record file;\n"
+    "             several files are placed into the same image\n"
+    "\n"
+    "options:\n"
+    "  -b HEX     address that goes to EPROM address 0 (required): a bit address for\n"
+    "             .OUT and raw images, e.g. ff800000; a byte address for S-records\n"
+    "  -i N       interleave: split into N chips (1, 2, 4, 8; default 1)\n"
+    "  -r N       write only file number N of the interleave (default: all N files)\n"
+    "  -k KB      size of each chip in KB (default: smallest power of two that fits)\n"
+    "  -n NAME    prefix of the output file names (default: name of the last input)\n"
+    "  -a         auto: continue with further sets of chips until all data is written\n"
+    "  -f HEX     fill byte for unused space (default ff)\n"
+    "  -c PART    patch a checksum into the EPROMs:\n"
+    "               34010              Midway/Williams GSP (COFF input, -i 2, the\n"
+    "                                  pair that ends at FFFFFFFF)\n"
+    "               4 19 20 21 22 26 27   pinball ROM U4, U19 ... U27: one unused byte\n"
+    "                                  per bank is set so that the bank adds up\n"
+    "  -p FILE    with a pinball -c: also write the patch as source code (.PAT)\n"
+    "\n"
+    "  /?, -?     show this help (also -h, --help, or no arguments at a terminal)\n"
+    "\n"
+    "Output files are named NAME + a two-digit address tag + .N (the interleave\n"
+    "number), or .pp when there is only one chip.\n",
+    f);
+}
 static void usage(void) {
-    fprintf(stderr,
-        "bigsrec - modern replacement for the DOS BIGSREC/SREC ROM splitter\n"
-        "  bigsrec <answers.lrn                      learn-file mode (same files as DOS BIGSREC)\n"
-        "  bigsrec -b ADDR [options] file...         command-line mode\n"
-        "options: -b hexaddr  bit address of EPROM address 0     -f hexbyte  fill (default FF)\n"
-        "         -i N  interleave 1/2/4/8..  -r N  remainder (default = all)\n"
-        "         -k KB chip size (default smallest pow2 fit; no upper limit)\n"
-        "         -n name  output name prefix   -a  auto: continue at next windows\n"
-        "         -c part  checksum part number (34010 = GSP; not implemented yet)\n");
+    print_help(stderr);
     exit(2);
 }
 
 int main(int argc, char **argv) {
     Job j; memset(&j, 0, sizeof j);
     j.fill = 0xff; j.I = 1; j.R = 0; j.kb = 0;
-    char *cli_name = NULL; int cli = 0, haveR = 0, haveb = 0;
+    char *cli_name = NULL, *patname = NULL; int cli = 0, haveR = 0, haveb = 0, ask = 0;
     for (int a = 1; a < argc; a++) {
         char *s = argv[a];
-        if (!strcmp(s, "-h") || !strcmp(s, "--help")) usage();
+        if (!strcmp(s, "-h") || !strcmp(s, "--help") || !strcmp(s, "-?") || !strcmp(s, "/?")) { print_help(stdout); return 0; }
+        if (!strcmp(s, "--interactive")) { ask = 1; continue; }
         if (s[0] == '-' && s[1] && a + 1 <= argc) {
             cli = 1;
             if (!strcmp(s, "-a")) { j.autom = 1; continue; }
@@ -296,7 +462,11 @@ int main(int argc, char **argv) {
             else if (!strcmp(s, "-r")) { j.R = atoi(v); haveR = 1; }
             else if (!strcmp(s, "-k")) j.kb = atoi(v);
             else if (!strcmp(s, "-n")) cli_name = v;
-            else if (!strcmp(s, "-c")) j.cksum = v;
+            else if (!strcmp(s, "-c")) {
+                j.cksum = atoi(v);
+                if (!ck_valid(j.cksum) || !isdigit((unsigned char)*v)) die("Invalid Checksum style specified:", v);
+            }
+            else if (!strcmp(s, "-p")) patname = v;
             else usage();
         } else { cli = 1; if (j.nin < 64) j.ins[j.nin++] = s; }
     }
@@ -311,6 +481,7 @@ int main(int argc, char **argv) {
         if (!haveR || j.R < 1 || j.R > j.I) j.R = j.I;
         for (int k = 0; k < j.nin; k++) load_input(&im, j.ins[k]);
         if (!im.n) die("no data", NULL);
+        if (!im.bits) j.offset *= 8;            /* S-records carry byte addresses */
         if (cli_name) prefix[0] = strdup(cli_name);
         u64 span = im.hi - (im.lo > j.offset / 8 ? im.lo : j.offset / 8);
         if (!j.kb) j.kb = pow2kb(span / j.I);
@@ -319,11 +490,21 @@ int main(int argc, char **argv) {
             run_window(&im, &j, off, j.kb, prefix, 0, &any);
             off += (u64)j.kb * 1024 * j.I * 8;
         } while (j.autom && any && off / 8 < im.hi);
+        if (patname && patlen) {
+            FILE *f = fopen(patname, "wb");
+            if (!f) die("cannot open", patname);
+            for (size_t k = 0; k < patlen; k++) { if (pat[k] == '\n') fputc('\r', f); fputc(pat[k], f); }
+            fputc(0x1a, f);
+            fclose(f);
+        }
         return 0;
     }
 
-    /* learn-file / interactive mode */
+    /* learn-file / interactive mode.  With nothing to read (a terminal, or an empty
+       input) and no --interactive, show the help instead of prompting. */
+    if (!ask && isatty(fileno(stdin))) { print_help(stdout); return 1; }
     int c = fgetc(stdin);
+    if (c == EOF && !ask) { print_help(stdout); return 1; }
     if (c == '*') { char b[64]; if (fgets(b, sizeof b, stdin)) {} } else if (c != EOF) ungetc(c, stdin);
     if (c == '*' ) interactive = 0;
     printf("S-record, COFF, Image and LIF file translator (modern bigsrec, compatible with v5.20 learn files)\n\n");
@@ -352,11 +533,11 @@ int main(int argc, char **argv) {
         load_input(&im, a);
     }
     if (!j.nin) die("no input files", NULL);
-    u64 off = j.offset;
+    int unit = im.bits ? 1 : 8;                 /* S-records carry byte addresses */
+    u64 off = j.offset * unit;
     for (;;) {
-        u64 lo = im.lo * 8 > off ? im.lo : off / 8;
-        u64 span = im.n && im.hi > lo ? im.hi - lo : 0;
-        int def = pow2kb(span / j.I);
+        u64 span = im.n && im.hi > off / 8 ? im.hi - off / 8 : 0;
+        int def = def_kb((span + j.I - 1) / j.I);
         char pr[100], *ans;
         for (;;) {
             sprintf(pr, "\nSize of output file in Kilobytes [%d]: ", def);
@@ -368,13 +549,19 @@ int main(int argc, char **argv) {
             if (feof(in)) { j.kb = def; break; }
         }
         if (im.n && im.hi > off / 8 + (u64)j.kb * 1024 * j.I) printf("\n** data beyond %d Kilobytes will be lost\n", j.kb);
-        ans = getl("\nChecksum calculation (part number) [0]:", "");
-        if (*ans && strcmp(ans, "0")) {
-            printf("** checksum calculation (%s) is not implemented in this version; no checksum patched\n", ans);
+        for (;;) {
+            sprintf(pr, "\nChecksum calculation (part number) [%d]:", j.cksum);
+            ans = getl(pr, "");
+            if (!*ans) break;
+            j.cksum = atoi(ans);
+            if (ck_valid(j.cksum)) break;               /* else ask again */
+            j.cksum = 0;
+            if (feof(in)) break;
         }
         int any = 1;
         run_window(&im, &j, off, j.kb, prefix, 1, &any);
         u64 step = (u64)j.kb * 1024 * j.I * 8;
+        if (!(im.n && im.hi > off / 8 + (u64)j.kb * 1024 * j.I)) break;    /* all written */
         ans = getl("\nProcess data at another offset? (A=Auto) [N]:", "n");
         if (toupper((unsigned char)*ans) == 'A') {
             for (off += step; off / 8 < im.hi; off += step) {
@@ -383,12 +570,13 @@ int main(int argc, char **argv) {
             }
             break;
         } else if (toupper((unsigned char)*ans) == 'Y') {
-            char p2[100]; sprintf(p2, "\nEnter new Eprom offset [%lX]: ", (unsigned long)(off + step));
+            char p2[100]; sprintf(p2, "\nEnter new Eprom offset [%lX]: ", (unsigned long)((off + step) / unit));
             ans = getl(p2, "");
-            off = *ans ? strtoull(ans, 0, 16) : off + step;
+            off = *ans ? strtoull(ans, 0, 16) * unit : off + step;
             continue;
         }
         break;
     }
+    save_pat();
     return 0;
 }

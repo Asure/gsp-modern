@@ -108,7 +108,7 @@ static int link_objects(void)
         Obj *o = g_objs.v[i];
         for (u32 k = 0; k < o->nsyms; k += 1 + o->syms[k].naux) {
             Sym *sy = &o->syms[k];
-            if (!IS_EXT(sy->scl) || sy->scn != N_UNDEF || g_opt.reloc_out) continue;
+            if (!IS_EXT(sy->scl) || sy->scn != N_UNDEF || (g_opt.reloc_out && !g_opt.absolute)) continue;
             GSym *g = gsym_lookup(sy->name);
             if (!g || g->defined || g->reported) continue;
             if (n == 0)
@@ -219,6 +219,7 @@ void do_relocs_and_write(void)
     u64 entry = 0;
     const char *en = g_opt.entry ? g_opt.entry : "_c_int00";
     GSym *eg = gsym_lookup(en);
+    if (!eg || !eg->defined) eg = gsym_lookup("_main");      /* the original's second choice */
     if (eg && eg->defined) entry = eg->addr;
 
     FILE *f = fopen(g_opt.outfile, "wb");
@@ -229,7 +230,11 @@ void do_relocs_and_write(void)
     w32(hdr + 4, g_timestamp);
     w32(hdr + 8, want_syms ? (u32)off : 0); w32(hdr + 12, (u32)nslots);
     w16(hdr + 16, 28);
-    w16(hdr + 18, g_opt.reloc_out ? (out_hdr_flags() & ~0xfu) : out_hdr_flags());
+    /* -r output is not executable; -a -r is, unless symbols are still unresolved */
+    u32 hflags = out_hdr_flags();
+    if (g_opt.reloc_out) hflags &= g_opt.absolute && !nundef ? ~0xdu : ~0xfu;
+    w16(hdr + 18, hflags);
+    if (nundef && g_opt.absolute) lnk_warn("output file %s not executable", g_opt.outfile);
     u8 *oh = hdr + 20;
     w16(oh, 0x108); w16(oh + 2, 0x262);
     w32(oh + 4, g_text ? (u32)g_text->size : 0);

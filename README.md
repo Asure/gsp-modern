@@ -1,11 +1,12 @@
 # gsp-modern — native replacements for the DOS TMS340 (GSP) toolchain
 
-Modern, dependency-free C replacements for the three DOS tools used to build
+Modern, dependency-free C replacements for the four DOS tools used to build
 Midway-style TMS34010 arcade games, plus a test suite that proves them against the
 real originals (run headless under DOSBox-X, outputs diffed byte for byte):
 
 | Tool | Replaces | Status |
 |------|----------|--------|
+| `preasm` | Williams' `PREASM.EXE` (local `#labels`) | no original to compare with; checked through the ROMs it builds |
 | `gspa` | `GSPA.EXE` 6.10 assembler | objects byte-identical, listings and console logs identical on 188 sources; whole projects checked (see below) |
 | `gsplnk` | `GSPLNK.EXE` 6.10 linker | 20/20 real link jobs byte-identical; no "out of memory" limit |
 | `bigsrec` | `BIGSREC.EXE` 5.20 ROM splitter | 10/10 real learn files byte-identical; no 256 KB chip limit |
@@ -19,7 +20,7 @@ Ready-built binaries for Windows x64, macOS (Apple Silicon, Intel) and Linux (x8
 are on the [releases page](https://github.com/Asure/gsp-modern/releases). The macOS binaries are
 not notarised; if macOS refuses to run them, clear the download flag:
 
-    xattr -d com.apple.quarantine gspa gsplnk bigsrec
+    xattr -d com.apple.quarantine gspa gsplnk bigsrec preasm
 
 ## Building
 
@@ -38,18 +39,18 @@ You need a C compiler and `make`; there are no other dependencies.
 
     git clone https://github.com/Asure/gsp-modern.git
     cd gsp-modern
-    make                                      # builds ./gspa ./gsplnk ./bigsrec
+    make                                      # builds ./gspa ./gsplnk ./bigsrec ./preasm
     make test                                 # assembles, links and splits a sample, checks the bytes
 
 To use the tools from anywhere, add the folder to your `PATH` or copy them into it:
 
-    sudo cp gspa gsplnk bigsrec /usr/local/bin/
+    sudo cp gspa gsplnk bigsrec preasm /usr/local/bin/
 
 Use `make CC=clang` (or any other compiler) to choose one.
 
 **Windows x64** (cross-compiled from Linux, with `sudo apt install mingw-w64`)
 
-    make win64                                # gspa.exe gsplnk.exe bigsrec.exe
+    make win64                                # gspa.exe gsplnk.exe bigsrec.exe preasm.exe
 
 Real projects (NARC, Mortal Kombat 3, WWF, Open Ice, NBA Jam SE, NBA Hangtime, smashwolf,
 carn-wolf, Revolution X and others) assemble to byte-identical objects, link to byte-identical `.out`
@@ -76,7 +77,30 @@ toolchain's. Assembling takes 75 s under DOSBox-X and 1.2 s natively (0.21 s on 
 4.0 s and 0.02 s, splitting 3.5 s and 0.004 s. Two of its files are assembled with no `-v` option,
 which is why the default matters.
 
-Known gap: a `.label` without `.def` is not written to the symbol table, which the original does.
+Every tool prints its options with `-?` or `/?`, or when run with no arguments (in zsh, quote
+them).
+
+## preasm: local labels
+
+Several Midway/Williams games use `#name` for labels that are private to a block of code, and
+`>803F` for hex. `GSPA` 6.10 accepts neither (5.01 takes the old hex with `-h`), so their
+makefiles run each source through `PREASM` first:
+
+    preasm BB.ASM BB.axx        # output name optional: BB.axx
+    gspa BB.axx BB.OBJ -v10
+
+`preasm` is a C port of [midway-preasm-powershell](https://github.com/Asure/midway-preasm-powershell).
+Blocks start at lines beginning `#*`. A label reused in a block takes the nearest definition, a
+name defined in another block follows it there, `.if 0` code is ignored, strings and comments are
+left alone, and no lines are removed, so listing line numbers match the source.
+
+## NBA Hangtime
+
+From [historicalsource/nba-hangtime](https://github.com/historicalsource/nba-hangtime),
+`BACKUP/CODExxx` with `BACKUP/ARTxxx`, built with `preasm`, `gspa`, `gsplnk`, `bigsrec` and
+[midway-loadimg](https://github.com/Asure/midway-loadimg) (`/LOAD2` mode): the two program ROMs
+are byte-identical to the shipped ones for releases 11L, 11M, 12L, 12M, 13L, 13M, X10L and X10M.
+No folder in the repository reproduces X09L.
 
 ## License
 
@@ -133,21 +157,38 @@ so 27C040 (512 KB) images and >1 MB ROM sets were impossible. `bigsrec` accepts 
 
     bigsrec < ff8.lrn                              # existing learn files work unchanged
     bigsrec game.out -b ff000000 -i 4 -k 512 -n GAME -a   # command-line mode
+    bigsrec --interactive                          # answer the questions by hand
 
 Verified byte-exact against the real BIGSREC.EXE (under DOSBox-X) on 10 real learn files
 (2/4-way interleave, IRW images, auto mode, FF8/FFC/FFE bases); a 1.8 MB test image split
 into four 512 KB chips matches an independent reconstruction.
-Not implemented: the checksum patching (`34010`/part number) — a warning is printed;
-LIF/MonoBoard inputs; S-record address units are assumed to be byte addresses (untested).
-The 2-hex-digit tag in default file names (`f8`, `fc`, `ff`...) was reverse-engineered from
-observed behaviour and matches the original for 256K/128K chips at FF8/FFC/FFE bases.
+S-record addresses (and `-b` / the EPROM address for S-record input) are byte addresses,
+as in the original; for `.OUT` and raw images they are bit addresses.
+
+Checksum patching (`-c PART`, or the learn file's "Checksum calculation" answer) matches the
+original's ROMs byte for byte for `34010` and the pinball parts `4 19 20 21 22 26 27`.
+`34010` needs both files of an interleave of 2. In the pinball `.PAT` listing the addresses
+are written in full and advance bank by bank, where the original drops leading zeros of the
+low word (`$20` for `$20000`) and repeats the second U21/U22 address.
+
+Not implemented: LIF/MonoBoard inputs. File-name tags follow the original's rule up to its
+256 KB chip limit; the tags for larger chips are our own.
 
 ## gspa — modern GSPA replacement (TMS340 COFF assembler)
 
-`gspa src.axx out.obj out.lst [-h] [-l] [-v10|-v20]` (default `-v20`, as in the original;
-`-v10` selects the TMS34010) assembles preprocessed `.axx`
+`gspa src.axx out.obj out.lst [-c] [-dNAME[=N]] [-h] [-l] [-q] [-s] [-v10|-v20]` (default `-v20`, as in the original;
+`-v10` selects the TMS34010; `-h` accepts old-style `>803F` hex, as `GSPA` 5.01 does, and
+`-s` puts all defined symbols in
+the object, `-c` ignores the case of symbols, `-dNAME[=N]` defines a symbol, `-q` prints only
+errors and warnings, and `/?` lists the options; the original's `-a`, `-e` and `-x` are not
+supported) assembles preprocessed `.axx`
 sources (macros, `.asg`, `.if`/`.loop`, `.include`, TI symbol/relocation
 conventions) into COFF0 objects and TI-style listings. Standalone C, no code taken from other assemblers.
+
+Where it differs from the original on purpose: long source lines are not truncated,
+`movi $1,a0` keeps its relocation (the original drops it, so the address is wrong after
+linking), `dsj` to a `$n` label assembles (the original rejects it), and with `-h` shifts
+and comparisons still work (5.01 `-h` breaks them).
 
 Verified against the original GSPA.EXE under DOSBox-X on three real corpora
 (190 sources): objects byte-exact on 189 (the exception is an oracle output that

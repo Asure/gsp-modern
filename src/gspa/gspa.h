@@ -29,6 +29,8 @@ typedef struct Stmt {
     char *text;           /* source text for listing */
     int  szmode;          /* sticky size decision for relaxable instructions */
     int  hide;            /* listing: from macro expansion etc */
+    int  in_struct;       /* a .struct line; soff is the offset the listing shows */
+    i64  soff;
     /* results of last walk */
     int  sect; u64 addr, paddr;  /* section + bit address at start */
     u64  size;            /* bits emitted */
@@ -52,6 +54,9 @@ typedef struct Sym {
     int sect; i64 val;            /* label: section index + bit offset; equ: value */
     int rel;                      /* equ: 1 if relocatable (sect valid) */
     i64 pval; int undef_err, is_def, is_ref, is_glob, order, outidx, stamp, undef_used, defidx, oset;
+    int dpos, dseq;               /* where first defined: statement position, then order */
+    int nosym;                    /* tag.member: not written to the symbol table */
+    int is_tag; i64 tagsize;      /* a structure tag: its symbol table value is the size */
     int dotlabel;                 /* defined with .label: storage class 21, relocations name the symbol */
     struct Sym *next, *hnext, *alias;
 } Sym;
@@ -65,10 +70,20 @@ extern Section sects[]; extern int nsects;
 extern int cur_sect;
 extern int g_errors, g_warnings; extern int g_quiet_err;
 extern int g_v20;
+extern int g_icase;            /* -c: case of symbols does not matter */
+void sym_predefine(const char *name, i64 val);
+extern int g_oldhex;           /* -h: old-style hex literals, >803F */
 extern int g_pass_emit;           /* 1 during final emit walk */
 extern Stmt *cur_stmt;
 extern char *g_filename;          /* .file name */
 extern int g_quiet, g_listing, g_symtab;
+
+extern int g_ndefs;
+extern int g_block;               /* current local-label block, for $1..$9 */
+int struct_stmt(Stmt *st, int pre);
+void add_reloc(u32 vaddr, int tsect, Sym *tsym, u16 type); int g_walk_emit_get(void);
+#define DEFINED_AT(s, pos) do { if (!(s)->dseq) { (s)->dseq = ++g_ndefs; (s)->dpos = (pos); } } while (0)
+#define DEFINED(s) DEFINED_AT(s, 2 * g_cur_idx + 1)
 
 void err(const char *msg); void warn(const char *msg);
 

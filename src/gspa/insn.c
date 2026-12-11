@@ -227,6 +227,10 @@ static int plain_sym(const char *e) {   /* auto-short branches need a bare symbo
 }
 int g_walk_id_get(void); extern int g_szchg, g_szimm; int g_jumps_seen; int g_sechg[64], g_secjmp[64];
 int g_br_force;     /* 1 = operand had .S suffix, 2 = .L */
+static int is_local_label(const char *a) {   /* $1 .. $9, with an optional .s/.l */
+    while (*a == ' ' || *a == '\t') a++;
+    return a[0] == '$' && isdigit((unsigned char)a[1]) && (!a[2] || a[2] == '.' || isspace((unsigned char)a[2]));
+}
 static int branch_target(const char *e0, u64 from, i64 *rel, int *known, Val *vout) {
 
     char *ebuf = xstrdup(e0); const char *e = ebuf; g_br_force = 0;
@@ -268,6 +272,8 @@ void insn_emit(int id, const char *argstr, Stmt *st) {
     int bad = 0;
     for (int i = 0; i < nargs && i < 3; i++) { if (!parse_opd(args[i], &o[i])) { bad = 1; break; } nopd++; }
     if (bad) { err("SYNTAX ERROR"); goto done; }
+    if (id < NITAB && itab[id].cls == C_MOVE && nopd >= 2 && o[0].k == O_REG && o[1].k == O_REG)
+        for (int i = 0; i < 2; i++) if (o[i].file < 0) o[i].file = 0;   /* register to register: SP is A15 */
     {   /* SP is file-neutral: adopt the register file of the other operands */
         int f = -1;
         for (int i = 0; i < nopd; i++) if (o[i].k != O_NONE && o[i].k != O_ABS && o[i].k != O_IMM && o[i].file >= 0) { f = o[i].file; break; }
@@ -281,11 +287,13 @@ void insn_emit(int id, const char *argstr, Stmt *st) {
         put16(0xc080 | cc << 8); put_val32(args[0]); goto done;
     }
     if (id >= ID_JR) {
-        g_jumps_seen = 1; g_secjmp[cur_sect] = 1;
+        g_jumps_seen = 1;
         int cc = cctab[id - ID_JR].cc; NEEDOP(1);
         i64 rel = 0; int known = 0; Val tv;
         int r = branch_target(args[0], g_pc + 16, &rel, &known, &tv);
-        int longf = st->szmode == 2 || g_br_force == 2 || (g_br_force != 1 && !plain_sym(args[0]));
+        int local = is_local_label(args[0]);   /* the original: always long, with a relocation */
+        if (!local) g_secjmp[cur_sect] = 1;      /* local jumps are not relaxed: no PASS 1.n for them */
+        int longf = st->szmode == 2 || g_br_force == 2 || (g_br_force != 1 && (local || !plain_sym(args[0])));
         if (r == -2) { err("NO JUMPS TO SYMBOLS NOT IN CURRENT SECTION"); goto done; }
         if (r == -1) {
             put16(0xc000 | cc << 8);
@@ -306,6 +314,7 @@ void insn_emit(int id, const char *argstr, Stmt *st) {
             put16(0xc000 | cc << 8);
             i64 d = (r > 0 && known) ? (rel - 16) / 16 : 0;
             if (r == 2 && known) warn("WARNING - BRANCH ADDRESS IS ABSOLUTE");
+            if (local && r == 1 && g_walk_emit_get()) add_reloc((u32)sects[cur_sect].bits, cur_sect, NULL, 031);
             put16((unsigned)d & 0xffff);
         }
         goto done;
@@ -478,6 +487,7 @@ void insn_emit(int id, const char *argstr, Stmt *st) {
         if (r == -2) { err("NO JUMPS TO SYMBOLS NOT IN CURRENT SECTION"); break; }
         put16(in->base);
         if (r == -1) { emit_pcrel(&tv, (u64)g_pc + 32); break; }
+        if (is_local_label(args[0]) && r == 1 && g_walk_emit_get()) add_reloc((u32)sects[cur_sect].bits, cur_sect, NULL, 031);
         put16((unsigned)(r > 0 && known ? rel / 16 : 0) & 0xffff);
         break; }
     case C_DSJ: {

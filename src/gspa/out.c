@@ -2,7 +2,7 @@
 #include "gspa.h"
 #include <time.h>
 
-extern char **g_files; extern int g_nfiles;
+extern char **g_files; extern int *g_filepos; extern int g_nfiles;
 extern int g_sechg[64]; extern int g_szimm; extern int g_szchg; static int g_szchg_get(void) { int v = g_szchg; g_szchg = 0; return v; }
 extern int g_changed; extern char *g_filename; extern char *g_incdirs[16]; extern int g_nincdirs;
 int g_quiet, g_listing, g_symtab;
@@ -37,20 +37,48 @@ static int cmp_hash(const void *a, const void *b) {
 static void w16(FILE *f, unsigned v) { fputc(v & 255, f); fputc((v >> 8) & 255, f); }
 static void w32(FILE *f, u32 v) { w16(f, v & 0xffff); w16(f, v >> 16); }
 
+static void add_file(int k) {
+    OSym *o = osym_add(".file", 0, -2, 0x67, 1);
+    const char *fn = g_nfiles ? g_files[k] : g_srcname;
+    /* the original runs the text through a DOS path splitter: keep what follows the last / \ or :,
+       add '.' when there is no extension, and keep 14 characters */
+    for (const char *q = fn; *q; q++) if (*q == '/' || *q == '\\' || *q == ':') fn = q + 1;
+    char fbuf[300]; snprintf(fbuf, sizeof fbuf, "%s%s", fn, strchr(fn, '.') ? "" : ".");
+    size_t l = strlen(fbuf); if (l > 14) l = 14; memcpy(o->aux, fbuf, l);
+}
+
+static int cmp_dseq(const void *a, const void *b) {
+    const Sym *x = *(Sym *const *)a, *y = *(Sym *const *)b;
+    return x->dpos != y->dpos ? x->dpos - y->dpos : x->dseq - y->dseq;
+}
+
 void coff_write(const char *path) {
     /* sections to emit: the three defaults, then named */
     int ns = nsects;
     /* symbol table */
     nosyms = 0; st_init(&strtab);
-    for (int k = 0; k < (g_nfiles ? g_nfiles : 1); k++) {
-        OSym *o = osym_add(".file", 0, -2, 0x67, 1);
-        const char *fn = g_nfiles ? g_files[k] : g_srcname;
-        /* the original runs the text through a DOS path splitter: keep what follows the last / \ or :,
-           add '.' when there is no extension, and keep 14 characters */
-        for (const char *q = fn; *q; q++) if (*q == '/' || *q == '\\' || *q == ':') fn = q + 1;
-        char fbuf[300]; snprintf(fbuf, sizeof fbuf, "%s%s", fn, strchr(fn, '.') ? "" : ".");
-        size_t l = strlen(fbuf); if (l > 14) l = 14; memcpy(o->aux, fbuf, l);
+    int nfiles = g_nfiles ? g_nfiles : 1, nextfile = 0;
+    do add_file(nextfile++); while (!g_symtab && nextfile < nfiles);   /* -s: later ones go among the symbols */
+    /* local symbols, in the order they were defined: .label ones always, with -s every one.
+       Global constants move up here under -s; global labels stay with the other globals. */
+    Sym **locs = xmalloc((nsyms_total + 1) * sizeof *locs); int nl = 0;
+    for (int i = 0; i < nsyms_total; i++) {
+        Sym *s = sym_order[i];
+        if (!s->is_def || (s->name[0] == '$' && isdigit((unsigned char)s->name[1]) && (!s->name[2] || s->name[2] == '?'))   /* $n local label */) continue;
+        if (s->nosym) continue;
+        if (s->kind == SY_LABEL ? !s->is_glob && (g_symtab || s->dotlabel) : s->kind == SY_EQU && g_symtab && !s->nosym) locs[nl++] = s;
     }
+    qsort(locs, nl, sizeof *locs, cmp_dseq);
+    for (int i = 0; i < nl; i++) {
+        Sym *s = locs[i];
+        while (nextfile < nfiles && g_filepos[nextfile] < s->dpos) add_file(nextfile++);
+        if (s->kind == SY_LABEL) osym_add(s->name, (u32)s->val, s->sect + 1, s->dotlabel ? 20 : 6, 0);
+        else if (s->alias) osym_add(s->name, (u32)s->val, -50, s->is_glob ? 2 : 3, 0);   /* -50: as the original */
+        else if (s->rel) osym_add(s->name, (u32)s->val, s->sect + 1, s->is_glob ? 2 : 3, 0);
+        else osym_add(s->name, (u32)(s->is_tag ? s->tagsize : s->val), -1, s->is_glob ? 2 : 3, 0)->typ = 4;
+        s->outidx = nosyms - 1;
+    }
+    while (nextfile < nfiles) add_file(nextfile++);
     for (int i = 0; i < ns; i++) {
         OSym *o = osym_add(sects[i].name, 0, i + 1, 3, 1);
         sects[i].symidx = nosyms - 1;
@@ -62,7 +90,7 @@ void coff_write(const char *path) {
     int nd = 0, nr_ = 0;
     for (int i = 0; i < nsyms_total; i++) {
         Sym *s = sym_order[i];
-        if (s->is_glob && s->is_def) defs[nd++] = s;
+        if (s->is_glob && s->is_def) { if (!(g_symtab && s->kind == SY_EQU)) defs[nd++] = s; }
         else if ((s->is_ref || s->undef_used) && !s->is_def) refs[nr_++] = s;
     }
     qsort(defs, nd, sizeof *defs, cmp_hash); qsort(refs, nr_, sizeof *refs, cmp_hash);
@@ -79,6 +107,7 @@ void coff_write(const char *path) {
     {
         int idx = 0; int *map = xmalloc(nosyms * sizeof(int));
         for (int i = 0; i < nosyms; i++) { map[i] = idx; idx += 1 + osyms[i].naux; }
+        for (int i = 0; i < nl; i++) locs[i]->outidx = map[locs[i]->outidx];
         for (int i = 0; i < ns; i++) sects[i].symidx = map[sects[i].symidx];
         for (int i = 0; i < nd; i++) defs[i]->outidx = map[defs[i]->outidx];
         for (int i = 0; i < nr_; i++) refs[i]->outidx = map[refs[i]->outidx];
@@ -262,6 +291,14 @@ void list_write(const char *path) {
             }
             fprintf(f, "%20s", ""); list_expand(f, line); continue;
         }
+        if (st->in_struct) { fprintf(f, "          %08x  ", (unsigned)st->soff); list_expand(f, line); continue; }
+        if (st->op && (!strcasecmp(st->op, ".mmsg") || !strcasecmp(st->op, ".wmsg") || !strcasecmp(st->op, ".emsg"))) {
+            fprintf(f, "%20s", ""); list_expand(f, line);
+            const char *a = st->args ? st->args : ""; int len = 0;
+            if (*a == '"') { a++; len = (int)strcspn(a, "\""); }
+            row_start(f); fprintf(f, " ********* USER %s  -  %.*s\n", tolower((unsigned char)st->op[1]) == 'm' ? "MESSAGE" : tolower((unsigned char)st->op[1]) == 'w' ? "WARNING" : "ERROR", len, a);
+            continue;
+        }
         int isequ = st->op && (!strcasecmp(st->op, ".equ") || !strcasecmp(st->op, ".set") || !strcasecmp(st->op, "equ") || !strcasecmp(st->op, "set"));
         if (isequ && st->label) {
             Sym *s = sym_find(st->label);
@@ -275,7 +312,7 @@ void list_write(const char *path) {
         }
         if (!st->op && !st->label) { fprintf(f, "%20s", ""); list_expand(f, line); continue; }
         const Section *sc = &sects[st->sect];
-        int has_addr = st->sect >= 0 && !(st->op && (!strcasecmp(st->op, ".end") || !strncasecmp(st->op, ".include", 8) || !strncasecmp(st->op, ".copy", 5) || !strcasecmp(st->op, ".width") || !strcasecmp(st->op, ".option") || !strcasecmp(st->op, ".file") || !strcasecmp(st->op, ".def") || !strcasecmp(st->op, ".ref") || !strcasecmp(st->op, ".globl") || !strcasecmp(st->op, ".global") || !strcasecmp(st->op, ".title") || !strcasecmp(st->op, ".mnolist") || !strcasecmp(st->op, ".mlist") || !strcasecmp(st->op, ".list") || !strcasecmp(st->op, ".nolist") || !strncasecmp(st->op, ".asg", 4) || !strncasecmp(st->op, ".eval", 5) || !strncasecmp(st->op, ".if", 3) || !strncasecmp(st->op, ".else", 5) || !strncasecmp(st->op, ".endif", 6) || !strncasecmp(st->op, ".macro", 6) || !strncasecmp(st->op, ".endm", 5) || !strncasecmp(st->op, ".loop", 5) || !strncasecmp(st->op, ".endloop", 8) || !strncasecmp(st->op, ".var", 4) || !strncasecmp(st->op, ".break", 6) || !strncasecmp(st->op, ".mexit", 6))) && !(st->op && (st->label == NULL) && st->op[0] == '.' && st->size == 0 && strncasecmp(st->op, ".text", 5) && strncasecmp(st->op, ".data", 5) && strncasecmp(st->op, ".bss", 4) && strncasecmp(st->op, ".sect", 5) && strncasecmp(st->op, ".even", 5) && strncasecmp(st->op, ".align", 6));
+        int has_addr = st->sect >= 0 && !(st->op && (!strcasecmp(st->op, ".end") || !strcasecmp(st->op, ".tag") || !strncasecmp(st->op, ".include", 8) || !strncasecmp(st->op, ".copy", 5) || !strcasecmp(st->op, ".width") || !strcasecmp(st->op, ".option") || !strcasecmp(st->op, ".file") || !strcasecmp(st->op, ".def") || !strcasecmp(st->op, ".ref") || !strcasecmp(st->op, ".globl") || !strcasecmp(st->op, ".global") || !strcasecmp(st->op, ".title") || !strcasecmp(st->op, ".mnolist") || !strcasecmp(st->op, ".mlist") || !strcasecmp(st->op, ".list") || !strcasecmp(st->op, ".nolist") || !strncasecmp(st->op, ".asg", 4) || !strncasecmp(st->op, ".eval", 5) || !strncasecmp(st->op, ".if", 3) || !strncasecmp(st->op, ".else", 5) || !strncasecmp(st->op, ".endif", 6) || !strncasecmp(st->op, ".macro", 6) || !strncasecmp(st->op, ".endm", 5) || !strncasecmp(st->op, ".loop", 5) || !strncasecmp(st->op, ".endloop", 8) || !strncasecmp(st->op, ".var", 4) || !strncasecmp(st->op, ".break", 6) || !strncasecmp(st->op, ".mexit", 6))) && !(st->op && (st->label == NULL) && st->op[0] == '.' && st->size == 0 && strncasecmp(st->op, ".text", 5) && strncasecmp(st->op, ".data", 5) && strncasecmp(st->op, ".bss", 4) && strncasecmp(st->op, ".sect", 5) && strncasecmp(st->op, ".even", 5) && strncasecmp(st->op, ".align", 6));
         if (!has_addr) { fprintf(f, "%20s", ""); list_expand(f, line); continue; }
         u64 addr = st->addr;
         if (st->op && !strcasecmp(st->op, ".bss") && st->args) {      /* shows the allocated symbol's address */
@@ -329,32 +366,74 @@ static char *with_ext(const char *name, const char *ext, int force) {
     char *r = xmalloc(n + strlen(ext) + 2); memcpy(r, name, n); r[n] = '.'; strcpy(r + n + 1, ext); return r;
 }
 
+int g_oldhex;
+int g_icase;
+
+static const char help[] =
+    "gspa - TMS34010/34020 assembler (replaces GSPA.EXE 6.10)\n"
+    "\n"
+    "usage: gspa [options] source [object [listing]]\n"
+    "\n"
+    "  source     assembler source; \".asm\" is added if it has no extension\n"
+    "  object     COFF object to write (default: source name with .obj)\n"
+    "  listing    listing to write when -l is given (default: source name with .lst)\n"
+    "\n"
+    "options:\n"
+    "  -v10       assemble for the TMS34010\n"
+    "  -v20       assemble for the TMS34020 (default)\n"
+    "  -l         write a listing file\n"
+    "  -s         put all defined symbols in the object file, not just the global ones\n"
+    "  -i DIR     also search DIR for .include and .copy files (up to 16)\n"
+    "  -q         quiet: print only errors and warnings\n"
+    "  -h         accept old-style hex literals, >803F\n"
+    "  -c         ignore the case of symbols; they are written in upper case\n"
+    "  -dNAME[=N] define the symbol NAME (decimal N, default 1)\n"
+    "  -x         warns: the cross-reference listing is not supported\n"
+    "  -a, -e     not supported (absolute listing, big-endian output)\n"
+    "  /?, -?     show this help (also --help, or no arguments)\n"
+    "\n"
+    "Other options are ignored, as by the original.\n";
+
 int g_v20 = 1;   /* TMS34020 instructions allowed: the original defaults to -v20, -v10 selects the TMS34010 */
 
 int main(int argc, char **argv) {
     const char *pos[3] = { 0, 0, 0 }; int npos = 0;
+    const char *defs[64]; int ndefs = 0;
     for (int i = 1; i < argc; i++) {
         char *a = argv[i];
+        if (!strcmp(a, "/?") || !strcmp(a, "-?") || !strcmp(a, "--help")) { fputs(help, stdout); return 0; }
         if (a[0] == '-' && a[1]) {
             switch (tolower((unsigned char)a[1])) {
             case 'l': g_listing = 1; break;
             case 's': g_symtab = 1; break;
             case 'q': g_quiet = 1; break;
+            case 'h': g_oldhex = 1; break;
             case 'i': if (g_nincdirs < 16) g_incdirs[g_nincdirs++] = xstrdup(a[2] ? a + 2 : (i + 1 < argc ? argv[++i] : "")); break;
+            case 'c': g_icase = 1; break;
+            case 'd': if (a[2] && ndefs < 64) defs[ndefs++] = a + 2; break;
+            case 'a': fprintf(stderr, ">> absolute listings (-a) are not supported\n"); return 1;
+            case 'e': fprintf(stderr, ">> big-endian output (-e) is not supported\n"); return 1;
+            case 'x': fprintf(stderr, ">> warning: no cross-reference listing (-x is not supported)\n"); break;
             case 'v': if (!strcmp(a + 2, "10")) g_v20 = 0; else if (!strcmp(a + 2, "20")) g_v20 = 1; break;
-            default: break;   /* -h -x -c -a ... accepted */
+            default: break;
             }
         } else if (npos < 3) pos[npos++] = a;
     }
-    if (!npos) { fprintf(stderr, "usage: gspa [options] source [object [listing]]\n"); return 2; }
+    if (!npos) { fprintf(stderr, "%s", help); return 2; }
     char *src = with_ext(pos[0], "asm", 0);
     char *obj = pos[1] ? with_ext(pos[1], "obj", 0) : with_ext(pos[0], "obj", 1);
     char *lst = pos[2] ? with_ext(pos[2], "lst", 0) : with_ext(pos[0], "lst", 1);
     { const char *base = strrchr(pos[0], '/'); const char *bs = strrchr(pos[0], '\\'); if (bs > base) base = bs; base = base ? base + 1 : pos[0];
       if (strchr(base, '.')) g_srcname = pos[0]; else { char *nn = xmalloc(strlen(pos[0]) + 5); sprintf(nn, "%s.asm", pos[0]); g_srcname = nn; } }
     g_srcpath = src;
-    printf("TMS340 COFF Macro Assembler Version 6.10\nCopyright (c) 1985-1991  Texas Instruments Incorporated \n");
-    printf(" PASS 1\n");
+    if (!g_quiet) printf("TMS340 COFF Macro Assembler Version 6.10\nCopyright (c) 1985-1991  Texas Instruments Incorporated \n");
+    if (!g_quiet) printf(" PASS 1\n");
+    for (int i = 0; i < ndefs; i++) {          /* after the loop: -c may follow -d */
+        char *name = xstrdup(defs[i]), *eq = strchr(name, '=');
+        if (eq) *eq++ = 0;
+        /* the value is a plain decimal number (as atoi reads it); anything else, or none, is 1 */
+        sym_predefine(name, eq && isdigit((unsigned char)*eq) ? atol(eq) : 1);
+    }
     pre_run(src);
     int sec_last[64] = { 0 };
     for (int it = 0; it < 64; it++) {
@@ -367,9 +446,9 @@ int main(int argc, char **argv) {
     { int k = 0; extern int g_secjmp[64];
       for (int q = 0; q < nsects && q < 64; q++) if (g_secjmp[q]) {
           int L = sec_last[q], n = L + 1;
-          for (int j = 0; j < n; j++) printf(" PASS 1.%d ON SECTION %-8s\n", ++k, sects[q].name);
+          for (int j = 0; j < n; j++) if (!g_quiet) printf(" PASS 1.%d ON SECTION %-8s\n", ++k, sects[q].name);
       } }
-    printf(" PASS 2\n");
+    if (!g_quiet) printf(" PASS 2\n");
     walk(1);
     /* undefined symbols (reported when errors were found), in symbol-table hash order, newest first */
     if (g_errors) {
@@ -378,9 +457,10 @@ int main(int argc, char **argv) {
         for (int i = 1; i < nu; i++) { Sym *x = u[i]; int j = i - 1;
             while (j >= 0 && (ti_hash(u[j]->name) > ti_hash(x->name) || (ti_hash(u[j]->name) == ti_hash(x->name) && u[j]->order < x->order))) { u[j + 1] = u[j]; j--; }
             u[j + 1] = x; }
-        if (nu) { printf("The following symbols are undefined:\n"); for (int i = 0; i < nu; i++) printf("  %s\n", u[i]->name); }
+        if (nu) { printf("The following symbols are undefined:\n"); for (int i = 0; i < nu; i++) printf("  %.*s\n", u[i]->name[0] == '$' ? (int)strcspn(u[i]->name, "?") : (int)strlen(u[i]->name), u[i]->name); }
         free(u);
     }
+    if (g_quiet && !g_errors && !g_warnings) { coff_write(obj); if (g_listing) list_write(lst); return 0; }
     printf("\n");
     if (g_errors) printf(" %d %s, ", g_errors, g_errors == 1 ? "Error" : "Errors"); else printf(" No Errors, ");
     if (g_warnings) printf("%d %s\n", g_warnings, g_warnings == 1 ? "Warning" : "Warnings"); else printf(" No Warnings\n");

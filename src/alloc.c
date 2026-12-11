@@ -174,7 +174,17 @@ static void match_inputs(OSec *os)
 static u64 isec_align(const ISec *s)
 {
     int f = (int)((s->flags & STYP_ALIGN_MASK) >> STYP_ALIGN_SHIFT);
-    return f ? (u64)1 << f : 1;
+    return f && !g_opt.noalign ? (u64)1 << f : 1;
+}
+
+/* bytes wanted for the C stack or heap: -stack / -heap, 0x400 by default */
+u64 stack_heap_bytes(const char *name)
+{
+    u64 n;
+    if (!strcmp(name, ".stack")) n = g_opt.stack_size;
+    else if (!strcmp(name, ".sysmem")) n = g_opt.heap_size;
+    else return 0;
+    return n ? (n + 15) & ~(u64)15 : 0x400;
 }
 
 static void layout_osec(OSec *os)
@@ -210,6 +220,14 @@ static void layout_osec(OSec *os)
         s->off = dot;
         dot += s->size;
         any = 1;
+    }
+    if (g_opt.auto_init && !strcmp(os->name, ".cinit")) dot += 16;   /* a zero count ends the table */
+    {   /* .stack and .sysmem are at least as big as -stack / -heap ask for */
+        u64 want = 8 * stack_heap_bytes(os->name);
+        if (want && anyin && (!g_opt.reloc_out || g_opt.absolute)) {     /* -r keeps them as they are */
+            if (dot < want) dot = want;
+            if (os->align < 32) os->align = 32;
+        }
     }
     os->size = dot;
     u32 tb = tflags & 0xff;
@@ -301,6 +319,13 @@ static void allocate_unit(OSec *u)
     }
     u64 pa = 0, va = 0; Memory *m = NULL, *m2 = NULL;
     const Alloc *first = ld ? ld : rn;
+    if (!u->is_group && u->type == ST_COPY) {     /* a copy section takes no memory */
+        int page = u->page >= 0 ? u->page : (first && first->page >= 0 ? first->page : 0);
+        m = first && first->kind == ALLOC_MEM ? find_mem(first->mem, page) : NULL;
+        u->paddr = u->vaddr = first && first->kind == ALLOC_ADDR ? first->addr : m ? m->org : 0;   /* none named: 0 */
+        u->allocated = 1; u->mempage = m ? m->page : 0;
+        return;
+    }
     /* GSPLNK aligns a section start only for align() in the command file; .align inside the inputs only places the pieces */
     ualign = 1;
     if (!place(u, size, ualign, first, &pa, &m)) {
@@ -376,6 +401,24 @@ void do_allocation(void)
                     if (!t->assigned && !strncmp(t->name, s->name, 8)) add_input(os, os->plan, t);
                 }
         }
+
+    /* -c / -cr: the .cinit table the C start-up code walks */
+    if (g_opt.auto_init) {
+        OSec *ci = NULL;
+        for (size_t i = 0; i < units.n; i++) {
+            OSec *u = units.v[i];
+            if (u->is_group) { for (size_t k = 0; k < u->kids.n; k++) if (!strcmp(u->kids.v[k]->name, ".cinit")) ci = u->kids.v[k]; }
+            else if (!strcmp(u->name, ".cinit")) ci = u;
+        }
+        /* a SECTIONS directive that leaves .cinit out gets none (cinit = -1) */
+        if (!ci && g_opt.auto_init == 1 && !g_sections.n) { ci = new_default_osec(".cinit"); VPUSH(units, ci); }
+        if (ci) {
+            if (ci->has_fill && ci->fill) lnk_warn("-c requires fill value of 0 in .cinit (%08x overridden)", (unsigned)ci->fill);
+            else if (g_opt.have_fill && g_opt.fill) lnk_warn("-c requires fill value of 0 in .cinit (%08x overridden)", (unsigned)g_opt.fill);
+            ci->has_fill = 1; ci->fill = 0;
+            if (g_opt.auto_init == 2) ci->type = ST_COPY;
+        }
+    }
 
     /* layout every leaf */
     for (size_t i = 0; i < units.n; i++) {
