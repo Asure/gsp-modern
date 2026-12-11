@@ -199,59 +199,46 @@ static void row_start(FILE *f) {      /* 60-line pages: 5 header lines + 55 rows
     lst_rows++;
 }
 
-extern int g_jumps_seen;
-static void flush_hidden(FILE *f, int L, int *hfirst, int capl) {
-    /* the original shows macro-expansion lines (prefixed '1') in listings of files without jumps */
-    if (L <= 0 || L >= capl || hfirst[L] < 0) return;
-    int mlist = 1;   /* macro expansions are listed unless .mnolist is in effect */
-    for (int i = 0; i < hfirst[L]; i++) if (stmts[i].op) { if (!strcasecmp(stmts[i].op, ".mnolist")) mlist = 0; else if (!strcasecmp(stmts[i].op, ".mlist")) mlist = 1; }
-    if (!mlist) return;
-    for (int i = hfirst[L]; i < nstmts; i++) {
-        Stmt *st = &stmts[i];
-        if (!st->hide || st->line != L || !st->file || strcasecmp(st->file, g_srcpath) != 0) break;
-        if (!st->op && !st->label) continue;
-        char txt[512];
-        if (st->op) snprintf(txt, sizeof txt, "\t%s%s%s", st->op, (st->args && *st->args) ? "\t" : "", st->args ? st->args : ""); else snprintf(txt, sizeof txt, "%s", st->label);
-        row_start(f);
-        if (st->op && !strcasecmp(st->op, ".even")) fprintf(f, "1        %08x%11s", (unsigned)(st->addr + st->size), "");
-        else if (!st->op) fprintf(f, "1        %08x%11s", (unsigned)st->addr, "");
-        else fprintf(f, "1%27s", "");
-        list_expand(f, txt);
-    }
+/* diagnostics under a listing line, each pointing back at the one before it */
+static int lst_lasterr;
+static char **undef_names; static int nundef;
+static void list_diag(FILE *f, int line, const char *msg) {
+    row_start(f); fprintf(f, " *********  %s\n", msg);
+    if (lst_lasterr) { row_start(f); fprintf(f, "LAST ERROR AT  %d\n", lst_lasterr); }
+    lst_lasterr = line;
+}
+
+/* size in bits of one value of a data directive, 0 if it is not one; *lim: the .option that cuts it short */
+static int data_unit(const char *op, int *lim) {
+    static const struct { const char *n; int bits, lim; } t[] = {
+        { ".byte", 8, LIM_BYTE }, { ".string", 8, LIM_STRING }, { ".word", 16, LIM_WORD }, { ".long", 32, LIM_LONG },
+        { ".int", 32, LIM_LONG }, { ".float", 32, LIM_LONG }, { ".double", 32, 0 }, { NULL, 0, 0 } };
+    for (int i = 0; t[i].n; i++) if (!strcasecmp(op, t[i].n)) { *lim = t[i].lim; return t[i].bits; }
+    return 0;
+}
+
+static void list_value(FILE *f, int bits, u32 v, char mk) {
+    if (bits == 8) fprintf(f, "       %02x%c ", v, mk);
+    else if (bits == 16) fprintf(f, "     %04x%c ", v, mk);
+    else fprintf(f, " %08x%c ", v, mk);
 }
 
 void list_write(const char *path) {
-    FILE *f = fopen(path, "w");
+    FILE *f = fopen(path, "w+");
     if (!f) return;
     time_t t = time(NULL); strftime(lst_stamp, sizeof lst_stamp, "%a %b %d %H:%M:%S %Y", localtime(&t));
     lst_rows = 55; lst_page = 0; lst_title[0] = 0;
-    extern char *find_file(const char *name);
-    char *realsrc = find_file(g_srcpath); FILE *in = fopen(realsrc ? realsrc : g_srcpath, "rb");
-    /* index main-file statements by source line */
-    int nl = 0; char line[4096];
-    int *first = NULL; int capl = 0;
-    for (int i = 0; i < nstmts; i++) {
-        Stmt *st = &stmts[i];
-        if (st->hide || !st->file || strcasecmp(st->file, g_srcpath) != 0 || st->line <= 0) continue;
-        if (st->line >= capl) { int nc = st->line + 1024; first = xrealloc(first, nc * sizeof *first); for (int k = capl; k < nc; k++) first[k] = -1; capl = nc; }
-        if (first[st->line] < 0) first[st->line] = i;
-    }
-    int *hfirst = xcalloc(capl + 1, sizeof *hfirst);
-    for (int k = 0; k < capl; k++) hfirst[k] = -1;
-    for (int i = 0; i < nstmts; i++) {
-        Stmt *st = &stmts[i];
-        if (!st->hide || !st->file || strcasecmp(st->file, g_srcpath) != 0 || st->line <= 0 || st->line >= capl) continue;
-        if (hfirst[st->line] < 0) hfirst[st->line] = i;
-    }
     int ended = 0, tpos = 0;
-    while (in && !ended && fgets(line, sizeof line, in)) {
-        char *eof = strchr(line, 0x1a);          /* Ctrl-Z ends a DOS text file */
-        if (eof) { *eof = 0; ended = 1; if (!line[0]) break; }
-        flush_hidden(f, nl, hfirst, capl);
-        nl++;
+    lst_lasterr = 0;
+    for (int r = 0; r < nlrecs && !ended; r++) {
+        const LRec *lr = &lrecs[r];
+        const char *line = lr->text;
+        int nl = lr->line;
+        Stmt *st = lr->stmt >= 0 && lr->stmt < nstmts ? &stmts[lr->stmt] : NULL;
+        const char *msg = st && st->diag ? st->diag : lr->diag;
         {   /* .title statements (including those from included files) take effect from the next page on */
             int lim = nstmts;
-            for (int k = nl + 1; k < capl && k <= nl + 200; k++) { int cand = first[k] >= 0 ? first[k] : hfirst[k]; if (cand >= 0) { lim = cand; break; } }
+            for (int k = r + 1; k < nlrecs && k <= r + 200; k++) if (lrecs[k].stmt >= 0) { lim = lrecs[k].stmt; break; }
             while (tpos < lim) {
                 Stmt *ts = &stmts[tpos++];
                 if (ts->op && !strcasecmp(ts->op, ".title") && ts->args) {
@@ -263,18 +250,15 @@ void list_write(const char *path) {
             const char *q = line; if (!isspace((unsigned char)*q)) { while (*q && !isspace((unsigned char)*q)) q++; }
             while (*q == ' ' || *q == '\t') q++;
             if (!strncasecmp(q, ".title", 6) && isspace((unsigned char)q[6])) continue;
+            if (!strncasecmp(q, ".page", 5) && !isalnum((unsigned char)q[5])) { lst_rows = 55; continue; }
         }
-        Stmt *st = nl < capl && first[nl] >= 0 ? &stmts[first[nl]] : NULL;
-        if (!st && nl < capl && hfirst[nl] >= 0) {      /* macro call: address only */
-            Stmt *hs = &stmts[hfirst[nl]]; u64 ha = hs->addr;
-            if (hs->op && !strcasecmp(hs->op, ".bss") && hs->args) { char nm[128]; int k = 0; const char *a = hs->args; while (*a && *a != ',' && !isspace((unsigned char)*a) && k < 127) nm[k++] = *a++; nm[k] = 0; Sym *bs = sym_find(nm); if (bs) ha = (u64)bs->val; }
-            row_start(f); fprintf(f, "%8d %08x%11s", nl, (unsigned)ha, ""); list_expand(f, line); continue;
-        }
-        row_start(f); fprintf(f, "%8d", nl);
+        row_start(f);
+        if (lr->depth) fprintf(f, "%-8d", lr->depth); else fprintf(f, "%8d", nl);
+        if (lr->call && st) { fprintf(f, " %08x%11s", (unsigned)st->addr, ""); list_expand(f, line); if (msg) list_diag(f, nl, msg); continue; }
         {   /* the .end line is the last one listed */
             const char *q = line; if (!isspace((unsigned char)*q) && *q != '*' && *q != ';') { while (*q && !isspace((unsigned char)*q)) q++; }
             while (*q == ' ' || *q == '\t') q++;
-            if (!strncasecmp(q, ".end", 4) && !isalnum((unsigned char)q[4]) && q[4] != '.' && q[4] != '_') ended = 1;
+            if (!lr->depth && !strncasecmp(q, ".end", 4) && !isalnum((unsigned char)q[4]) && q[4] != '.' && q[4] != '_') ended = 1;
         }
         if (ended && g_end_pad >= 0) { fprintf(f, " %08x%11s", (unsigned)g_end_pad, ""); list_expand(f, line); continue; }
         if (!st || (!st->op && !st->label)) {
@@ -285,18 +269,24 @@ void list_write(const char *path) {
                 if (!strncasecmp(p, ".set", 4) || !strncasecmp(p, ".equ", 4) || !strncasecmp(p, "set", 3) || !strncasecmp(p, "equ", 3)) {
                     p += (*p == '.' ? 4 : 3); while (*p == ' ' || *p == '\t') p++;
                     if ((p[0] == 'a' || p[0] == 'A' || p[0] == 'b' || p[0] == 'B') && isdigit((unsigned char)p[1]) && !isalnum((unsigned char)p[2 + isdigit((unsigned char)p[2])])) {
-                        int n = atoi(p + 1); fprintf(f, "              %04x  ", (unsigned)(n + ((p[0] | 32) == 'b' ? 16 : 0))); list_expand(f, line); continue;
+                        int n = atoi(p + 1); fprintf(f, "              %04x  ", (unsigned)(n + ((p[0] | 32) == 'b' ? 16 : 0))); list_expand(f, line);
+                        if (msg) list_diag(f, nl, msg);
+                        continue;
                     }
                 }
             }
-            fprintf(f, "%20s", ""); list_expand(f, line); continue;
+            fprintf(f, "%20s", ""); list_expand(f, line); if (msg) list_diag(f, nl, msg); continue;
         }
-        if (st->in_struct) { fprintf(f, "          %08x  ", (unsigned)st->soff); list_expand(f, line); continue; }
+        if (st->in_struct) { fprintf(f, "          %08x  ", (unsigned)st->soff); list_expand(f, line); if (msg) list_diag(f, nl, msg); continue; }
         if (st->op && (!strcasecmp(st->op, ".mmsg") || !strcasecmp(st->op, ".wmsg") || !strcasecmp(st->op, ".emsg"))) {
             fprintf(f, "%20s", ""); list_expand(f, line);
             const char *a = st->args ? st->args : ""; int len = 0;
             if (*a == '"') { a++; len = (int)strcspn(a, "\""); }
             row_start(f); fprintf(f, " ********* USER %s  -  %.*s\n", tolower((unsigned char)st->op[1]) == 'm' ? "MESSAGE" : tolower((unsigned char)st->op[1]) == 'w' ? "WARNING" : "ERROR", len, a);
+            if (tolower((unsigned char)st->op[1]) != 'm') {
+                if (lst_lasterr) { row_start(f); fprintf(f, "LAST ERROR AT  %d\n", lst_lasterr); }
+                lst_lasterr = nl;
+            }
             continue;
         }
         int isequ = st->op && (!strcasecmp(st->op, ".equ") || !strcasecmp(st->op, ".set") || !strcasecmp(st->op, "equ") || !strcasecmp(st->op, "set"));
@@ -307,13 +297,13 @@ void list_write(const char *path) {
                 if (s->rel) mk = s->sect == 0 ? '\'' : s->sect == 1 ? '"' : sects[s->sect].is_bss ? '-' : '+';
                 else if (s->alias) mk = '!';
                 if (s->val >= -0x8000 && s->val < 0x10000) fprintf(f, "              %04x%c ", (unsigned)s->val & 0xffff, mk); else fprintf(f, "          %08x%c ", (unsigned)s->val, mk);
-                list_expand(f, line); continue;
+                list_expand(f, line); if (msg) list_diag(f, nl, msg); continue;
             }
         }
         if (!st->op && !st->label) { fprintf(f, "%20s", ""); list_expand(f, line); continue; }
         const Section *sc = &sects[st->sect];
         int has_addr = st->sect >= 0 && !(st->op && (!strcasecmp(st->op, ".end") || !strcasecmp(st->op, ".tag") || !strncasecmp(st->op, ".include", 8) || !strncasecmp(st->op, ".copy", 5) || !strcasecmp(st->op, ".width") || !strcasecmp(st->op, ".option") || !strcasecmp(st->op, ".file") || !strcasecmp(st->op, ".def") || !strcasecmp(st->op, ".ref") || !strcasecmp(st->op, ".globl") || !strcasecmp(st->op, ".global") || !strcasecmp(st->op, ".title") || !strcasecmp(st->op, ".mnolist") || !strcasecmp(st->op, ".mlist") || !strcasecmp(st->op, ".list") || !strcasecmp(st->op, ".nolist") || !strncasecmp(st->op, ".asg", 4) || !strncasecmp(st->op, ".eval", 5) || !strncasecmp(st->op, ".if", 3) || !strncasecmp(st->op, ".else", 5) || !strncasecmp(st->op, ".endif", 6) || !strncasecmp(st->op, ".macro", 6) || !strncasecmp(st->op, ".endm", 5) || !strncasecmp(st->op, ".loop", 5) || !strncasecmp(st->op, ".endloop", 8) || !strncasecmp(st->op, ".var", 4) || !strncasecmp(st->op, ".break", 6) || !strncasecmp(st->op, ".mexit", 6))) && !(st->op && (st->label == NULL) && st->op[0] == '.' && st->size == 0 && strncasecmp(st->op, ".text", 5) && strncasecmp(st->op, ".data", 5) && strncasecmp(st->op, ".bss", 4) && strncasecmp(st->op, ".sect", 5) && strncasecmp(st->op, ".even", 5) && strncasecmp(st->op, ".align", 6));
-        if (!has_addr) { fprintf(f, "%20s", ""); list_expand(f, line); continue; }
+        if (!has_addr || (msg && !strcmp(msg, "INVALID OPCODE"))) { fprintf(f, "%20s", ""); list_expand(f, line); if (msg) list_diag(f, nl, msg); continue; }
         u64 addr = st->addr;
         if (st->op && !strcasecmp(st->op, ".bss") && st->args) {      /* shows the allocated symbol's address */
             char nm[128]; int k = 0; const char *a = st->args; while (*a && *a != ',' && !isspace((unsigned char)*a) && k < 127) nm[k++] = *a++; nm[k] = 0;
@@ -325,16 +315,24 @@ void list_write(const char *path) {
         if (st->op && !strcasecmp(st->op, ".align")) { fprintf(f, "%20s", ""); list_expand(f, line); continue; }
         if (st->op && !strcasecmp(st->op, ".even")) { fprintf(f, " %08x%11s", (unsigned)(st->addr + st->size), ""); list_expand(f, line); continue; }
         fprintf(f, " %08x", (unsigned)addr);
-        if (!st->size || sc->is_bss || (st->op && (!strcasecmp(st->op, ".text") || !strcasecmp(st->op, ".data") || !strncasecmp(st->op, ".sect", 5) || !strncasecmp(st->op, ".usect", 6)))) { fprintf(f, "%11s", ""); list_expand(f, line); continue; }
-        /* first chunk */
-        int first_bits = 16;
+        if (st->op && (!strcasecmp(st->op, ".space") || !strcasecmp(st->op, ".bes"))) {      /* no value; .bes is labelled at its end */
+            if (!strcasecmp(st->op, ".bes")) { fseek(f, -8, SEEK_CUR); fprintf(f, "%08x", (unsigned)(st->addr + st->size)); }
+            fprintf(f, "%11s", ""); list_expand(f, line); if (msg) list_diag(f, nl, msg); continue;
+        }
+        if (!st->size || sc->is_bss || (st->op && (!strcasecmp(st->op, ".text") || !strcasecmp(st->op, ".data") || !strncasecmp(st->op, ".sect", 5) || !strncasecmp(st->op, ".usect", 6)))) { fprintf(f, "%11s", ""); list_expand(f, line); if (msg) list_diag(f, nl, msg); continue; }
+        /* first value */
         int dir = st->op && st->op[0] == '.';
-        if (dir) { if (!strcasecmp(st->op, ".byte") || !strcasecmp(st->op, ".string")) first_bits = 8; else if (!strcasecmp(st->op, ".long") || !strcasecmp(st->op, ".int") || !strcasecmp(st->op, ".float")) first_bits = 32; else first_bits = 16; }
-        if ((u64)first_bits > st->size) first_bits = (int)st->size;
-        u32 v = sec_bits(sc, st->addr, first_bits); char mk = reloc_mark(sc, st->addr, first_bits);
-        if (first_bits == 8) fprintf(f, "       %02x  ", v); else if (first_bits == 16) fprintf(f, "     %04x  ", v); else fprintf(f, " %08x%c ", v, mk);
-        if (first_bits != 32 && mk != ' ' ) {}
-        fprintf(f, "%s", ""); list_expand(f, line);
+        int lim = 0, unit = dir ? data_unit(st->op, &lim) : 0;
+        int width = unit ? unit : dir && st->size > 16 ? 32 : 16;
+        int first_bits = (u64)width > st->size ? (int)st->size : width;
+        char mk0 = (msg && strstr(msg, "IDENTIFIER")) || (unit && width != 32) ? ' ' : reloc_mark(sc, st->addr, first_bits);
+        list_value(f, width, sec_bits(sc, st->addr, first_bits), mk0);
+        list_expand(f, line);
+        if (unit && !(lr->limit & lim))       /* one line for each further value */
+            for (u64 at = st->addr + unit, end = st->addr + st->size; at + unit <= end; at += unit) {
+                row_start(f); fprintf(f, "%8s %08x", "", (unsigned)at);
+                list_value(f, unit, sec_bits(sc, at, unit), reloc_mark(sc, at, unit)); fprintf(f, "\n");
+            }
         if (!dir) {
             int imm32 = is_imm32_op(st->op, st->args ? st->args : "");
             u64 at = st->addr + first_bits, end = st->addr + st->size;
@@ -348,10 +346,12 @@ void list_write(const char *path) {
                 at += n;
             }
         }
+        if (msg) list_diag(f, nl, msg);
     }
-    flush_hidden(f, nl, hfirst, capl);
-    if (in) fclose(in);
-    free(first); free(hfirst);
+    if (nundef) {      /* on a page of its own */
+        lst_rows = 55; row_start(f); fprintf(f, "The following symbols are undefined:\n");
+        for (int i = 0; i < nundef; i++) { row_start(f); fprintf(f, "  %s\n", undef_names[i]); }
+    }
     row_start(f); fprintf(f, "\n");
     if (g_errors) fprintf(f, " %d %s, ", g_errors, g_errors == 1 ? "Error" : "Errors"); else fprintf(f, " No Errors, ");
     if (g_warnings) fprintf(f, "%d %s\n", g_warnings, g_warnings == 1 ? "Warning" : "Warnings"); else fprintf(f, " No Warnings\n");
@@ -457,14 +457,16 @@ int main(int argc, char **argv) {
         for (int i = 1; i < nu; i++) { Sym *x = u[i]; int j = i - 1;
             while (j >= 0 && (ti_hash(u[j]->name) > ti_hash(x->name) || (ti_hash(u[j]->name) == ti_hash(x->name) && u[j]->order < x->order))) { u[j + 1] = u[j]; j--; }
             u[j + 1] = x; }
-        if (nu) { printf("The following symbols are undefined:\n"); for (int i = 0; i < nu; i++) printf("  %.*s\n", u[i]->name[0] == '$' ? (int)strcspn(u[i]->name, "?") : (int)strlen(u[i]->name), u[i]->name); }
+        if (nu) { printf("The following symbols are undefined:\n"); for (int i = 0; i < nu; i++) printf("  %.*s\n", u[i]->name[0] == '$' ? (int)strcspn(u[i]->name, "?") : (int)strlen(u[i]->name), u[i]->name);
+            undef_names = xcalloc(nu, sizeof *undef_names);
+            for (int i = 0; i < nu; i++) undef_names[nundef++] = xstrndup(u[i]->name, u[i]->name[0] == '$' ? strcspn(u[i]->name, "?") : strlen(u[i]->name)); }
         free(u);
     }
     if (g_quiet && !g_errors && !g_warnings) { coff_write(obj); if (g_listing) list_write(lst); return 0; }
     printf("\n");
     if (g_errors) printf(" %d %s, ", g_errors, g_errors == 1 ? "Error" : "Errors"); else printf(" No Errors, ");
     if (g_warnings) printf("%d %s\n", g_warnings, g_warnings == 1 ? "Warning" : "Warnings"); else printf(" No Warnings\n");
-    if (g_errors) { printf("\nErrors in source - Assembler Aborted\n\n"); return 1; }
+    if (g_errors) { printf("\nErrors in source - Assembler Aborted\n\n"); if (g_listing) list_write(lst); return 1; }
     coff_write(obj);
     if (g_listing) list_write(lst);
     return 0;

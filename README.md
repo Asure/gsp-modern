@@ -190,6 +190,12 @@ Where it differs from the original on purpose: long source lines are not truncat
 linking), `dsj` to a `$n` label assembles (the original rejects it), and with `-h` shifts
 and comparisons still work (5.01 `-h` breaks them).
 
+Listings follow the original: macro and `.loop` expansions with their nesting level, one line per
+value of a data directive unless `.option` limits it, and the error and warning lines. Two things
+differ there: a statement with a bad operand shows no code (the assembly has failed anyway), and
+the original's quirk of carrying a minus sign on to the later values of a `.float` list is not
+copied.
+
 Verified against the original GSPA.EXE under DOSBox-X on three real corpora
 (190 sources): objects byte-exact on 189 (the exception is an oracle output that
 is itself broken), `-l` listings identical on 188/188 (`tests/ga_lstall.sh`) and

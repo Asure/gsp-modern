@@ -38,7 +38,8 @@ static char *read_text(const char *path, size_t *len) {
     FILE *f = fopen(path, "rb"); if (!f) return NULL;
     fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
     char *b = xmalloc(n + 1); if (fread(b, 1, n, f) != (size_t)n) { fclose(f); free(b); return NULL; }
-    fclose(f); b[n] = 0; for (long k = 0; k < n; k++) if (b[k] == 0x1a) b[k] = ' '; *len = n; return b;
+    fclose(f); while (n && b[n - 1] == 0x1a) n--;     /* DOS end of file */
+    b[n] = 0; for (long k = 0; k < n; k++) if (b[k] == 0x1a) b[k] = ' '; *len = n; return b;
 }
 char *find_file(const char *name) {
     char *p = ci_path(name); FILE *f = fopen(p, "rb");
@@ -124,8 +125,8 @@ static char *subst_line(const char *line, int uniq) {
             else if ((nsubs || ngsubs) && memchr(p, '.', n) && (s = sub_find(p, (int)((const char *)memchr(p, '.', n) - p))) != NULL && (const char *)memchr(p, '.', n) > p) {
                 const char *dot = memchr(p, '.', n); st_puts(&o, s->text); st_putn(&o, dot, (int)(e - dot));
             }
-            else if (uniq && p[n - 1] == '?') { st_putn(&o, p, n - 1); char b[16]; snprintf(b, sizeof b, ".%d", uniq); st_puts(&o, b); }
-            else if (p[n - 1] == '?') { st_putn(&o, p, n - 1); st_puts(&o, ".0"); }   /* top-level '?' label: counter 0 */
+            else if (uniq > 0 && p[n - 1] == '?') { st_putn(&o, p, n - 1); char b[16]; snprintf(b, sizeof b, ".%d", uniq); st_puts(&o, b); }
+            else if (uniq == 0 && p[n - 1] == '?') { st_putn(&o, p, n - 1); st_puts(&o, ".0"); }   /* top-level '?' label: counter 0 */
             else st_putn(&o, p, n);
             p = e; continue;
         }
@@ -149,7 +150,22 @@ static Macro *macro_find(const char *name) {
 
 /* ------------------------------------------------------------------ */
 /* source feed                                                         */
-typedef struct Src { char **lines; int n; int i; const char *file; int line0; int is_macro; int stop; int uniq; int flat; } Src;
+typedef struct Src { char **lines; int n; int i; const char *file; int line0; int is_macro; int stop; int uniq; int flat;
+                     int depth, unlisted, skip_label; } Src;
+
+LRec *lrecs; int nlrecs; static int caplrecs;
+static Src *cur_src;
+static int g_nolist, g_nomlist, g_nofclist;      /* .nolist, .mnolist, .fcnolist */
+static int g_limit;                              /* .option */
+static int lrec_add(const Src *src, int line, const char *text) {
+    if (!g_listing || src->unlisted || g_nolist || (src->depth && g_nomlist)) return -1;
+    if (nlrecs == caplrecs) { caplrecs = caplrecs ? caplrecs * 2 : 4096; lrecs = xrealloc(lrecs, caplrecs * sizeof *lrecs); }
+    LRec *r = &lrecs[nlrecs]; memset(r, 0, sizeof *r);
+    r->line = line; r->depth = src->depth; r->stmt = -1; r->limit = g_limit; r->text = xstrdup(text);
+    return nlrecs++;
+}
+static void lrec_text(int r, const char *text) { if (r >= 0) { free(lrecs[r].text); lrecs[r].text = xstrdup(text); } }
+static void lrec_drop(int r) { if (r >= 0 && r == nlrecs - 1) nlrecs--; }
 
 static void stmt_add(Stmt *s) {
     if (nstmts == capstmts) { capstmts = capstmts ? capstmts * 2 : 4096; stmts = xrealloc(stmts, capstmts * sizeof *stmts); }
@@ -194,9 +210,9 @@ static int do_include(const char *arg, Src *parent) {
         p = *e ? e + 1 : e;
     }
     free(buf);
-    Src s = { lines, n, 0, xstrdup(name), 1, 0, 0, 0 };
+    Src s = { lines, n, 0, xstrdup(name), 1, 0, 0, 0, 0, 0, 1, 0 };
     g_depth++;
-    run_src(&s);
+    Src *up = cur_src; run_src(&s); cur_src = up;
     g_depth--;
     for (int i = 0; i < n; i++) free(lines[i]);
     free(lines); free(name); free(path);
@@ -276,8 +292,9 @@ static int capture_until(Src *src, const char *open1, const char *open2, const c
         char *ln = src->lines[src->i++];
         char *t = xstrdup(ln); char *l, *o, *a; parse_fields(t, &l, &o, &a);
         if (o && (is_dir(o, open1) || (open2 && is_dir(o, open2)))) depth++;
-        else if (o && (is_dir(o, close1) || (close2 && is_dir(o, close2)))) { depth--; if (!depth) { free(t); free(l); free(o); free(a); break; } }
+        else if (o && (is_dir(o, close1) || (close2 && is_dir(o, close2)))) { depth--; if (!depth) { lrec_add(src, src->flat ? src->line0 : src->line0 + src->i - 1, ln); free(t); free(l); free(o); free(a); break; } }
         free(t); free(l); free(o); free(a);
+        lrec_add(src, src->flat ? src->line0 : src->line0 + src->i - 1, ln);
         if (n == cap) { cap *= 2; ls = xrealloc(ls, cap * sizeof *ls); }
         ls[n++] = xstrdup(ln);
     }
@@ -295,13 +312,13 @@ static void expand_macro(Macro *m, char *args, const char *file, int line, const
     for (int i = 0; i < na; i++) { size_t l = strlen(av[i]); if (l >= 2 && av[i][0] == '"' && av[i][l - 1] == '"') { memmove(av[i], av[i] + 1, l - 2); av[i][l - 2] = 0; size_t t = strlen(av[i]); while (t && isspace((unsigned char)av[i][t - 1])) av[i][--t] = 0; size_t lead = 0; while (av[i][lead] && isspace((unsigned char)av[i][lead])) lead++; if (lead) memmove(av[i], av[i] + lead, t - lead + 1); } }
     for (int i = 0; i < m->np; i++) sub_push(m->params[i], i < na ? av[i] : "");
     int uniq = ++macro_counter;
-    Src s = { xmalloc((m->nl + 1) * sizeof(char *)), 0, 0, file, line, 1, 0, uniq, 1 };
+    Src s = { xmalloc((m->nl + 1) * sizeof(char *)), 0, 0, file, line, 1, 0, uniq, 1, cur_src->depth + 1, cur_src->unlisted, label != NULL };
     if (label) { s.lines[s.n++] = xstrdup(label); }
     for (int i = 0; i < m->nl; i++) s.lines[s.n++] = xstrdup(m->lines[i]);
     /* NOTE: body lines were substituted with the macro parameters above; pass 'uniq' handled */
     { Stmt d; memset(&d, 0, sizeof d); d.file = file; d.line = line; d.hide = 1; d.text = xstrdup(""); stmt_add(&d); }   /* anchors the call's address for the listing */
     g_depth++; if (g_depth > 32) { err("MAXIMUM MACRO NESTING LEVEL EXCEEDED"); g_depth--; }
-    else { run_src(&s); g_depth--; }
+    else { Src *up = cur_src; run_src(&s); cur_src = up; g_depth--; }
     for (int i = 0; i < s.n; i++) free(s.lines[i]);
     free(s.lines);
     sub_pop_to(mark);
@@ -315,9 +332,12 @@ static void run_src(Src *src) {
         /* strip ^Z */
         size_t rl = strlen(raw); while (rl && (raw[rl - 1] == 0x1a)) rl--;
         char *line;
+        cur_src = src;
         if (!cond_active()) {
             /* only look for conditional directives */
             char *t = xstrndup(raw, rl); char *l, *o, *a; parse_fields(t, &l, &o, &a);
+            int rec = -1;
+            if (!g_nofclist) { char *rc = xstrndup(raw, rl); rec = lrec_add(src, lineno, rc); free(rc); }
             if (o) {
                 if (is_dir(o, ".if") || is_dir(o, "$if")) { if (ncond < 63) { cstack[ncond].active = 0; cstack[ncond].taken = 1; cstack[ncond].parent = 0; ncond++; } }
                 else if (is_dir(o, ".endif") || is_dir(o, "$endif")) { if (ncond) ncond--; }
@@ -328,7 +348,9 @@ static void run_src(Src *src) {
                     Cond *c = &cstack[ncond - 1];
                     if (!c->taken && (ncond < 2 || cstack[ncond - 2].active)) {
                         char *sl = subst_line(a ? a : "", 0);
-                        if (eval_cond(sl)) { c->active = 1; c->taken = 1; } free(sl);
+                        if (eval_cond(sl)) { c->active = 1; c->taken = 1; }
+                        if (src->depth) { char *rc = xstrndup(raw, rl); char *full = subst_line(rc, src->uniq); lrec_text(rec, full); free(full); free(rc); }
+                        free(sl);
                     }
                 }
             }
@@ -351,8 +373,36 @@ static void run_src(Src *src) {
         { /* subst_line copies; free temp */ }
         char *work = xstrdup(line);
         char *label, *op, *args;
+        int rec = -1;
         /* macro definition must see the unsubstituted line, so parse raw first for .macro */
         char *rawc = xstrndup(raw, rl); char *rl_, *ro, *ra; parse_fields(rawc, &rl_, &ro, &ra);
+        {
+            /* what the listing shows: the source line; inside an expansion, with parameters substituted
+             * (except in .asg and .var); some lines are never shown */
+            char *rc = xstrndup(raw, rl);
+            int hidden = ro && (is_dir(ro, ".nolist") || is_dir(ro, ".list") || is_dir(ro, ".mexit")
+                                || (g_nofclist && (is_dir(ro, ".if") || is_dir(ro, ".elseif") || is_dir(ro, ".else") || is_dir(ro, ".endif"))));
+            if (src->skip_label && src->i == 1) hidden = 1;
+            int asis = !src->depth || (ro && (is_dir(ro, ".asg") || is_dir(ro, ".var") || is_dir(ro, ".macro")
+                                        || is_dir(ro, ".elseif")));     /* reached with its branch not wanted */
+            if (!hidden) rec = lrec_add(src, lineno, asis ? rc : line);
+            if (rec >= 0 && !asis && strchr(rc, '?')) { char *full = subst_line(rc, -1); lrec_text(rec, full); free(full); }   /* name?, not its unique form */
+            free(rc);
+        }
+        if (ro) {
+            if (is_dir(ro, ".nolist")) g_nolist = 1; else if (is_dir(ro, ".list")) g_nolist = 0;
+            else if (is_dir(ro, ".mnolist")) g_nomlist = 1; else if (is_dir(ro, ".mlist")) g_nomlist = 0;
+            else if (is_dir(ro, ".fcnolist")) g_nofclist = 1; else if (is_dir(ro, ".fclist")) g_nofclist = 0;
+            else if (is_dir(ro, ".option"))
+                for (const char *p = ra ? ra : ""; *p && *p != ';'; p++)
+                    switch (tolower((unsigned char)*p)) {
+                    case 'b': g_limit |= LIM_BYTE; break;
+                    case 't': g_limit |= LIM_STRING; break;
+                    case 'l': g_limit |= LIM_LONG; break;
+                    case 'w': case 'd': case 'h': g_limit |= LIM_WORD; break;
+                    case 'r': g_limit = 0; break;
+                    }
+        }
         if (ro && (is_dir(ro, ".macro") || is_dir(ro, "$macro"))) {
             Macro *m = xcalloc(1, sizeof *m);
             m->name = xstrdup(rl_ ? rl_ : "");
@@ -371,7 +421,7 @@ static void run_src(Src *src) {
         cur_stmt = &cs; cs.text = xstrndup(raw, rl);
 
         if (!op) {
-            if (label) { Stmt s = cs; s.label = label; s.text = xstrdup(cs.text); s.line = lineno; s.hide = src->is_macro; stmt_add(&s); }
+            if (label) { Stmt s = cs; s.label = label; s.text = xstrdup(cs.text); s.line = lineno; s.hide = src->is_macro; if (rec >= 0) lrecs[rec].stmt = nstmts; stmt_add(&s); }
             free(op); free(args); free(work); free(line); free(cs.text);
             continue;
         }
@@ -396,8 +446,8 @@ static void run_src(Src *src) {
             i64 cnt = 0; { const char *end; Val x; int sv = g_quiet_err; g_quiet_err = 1; if (expr_eval(args ? args : "1", &end, &x, 0) && x.k == V_ABS) cnt = x.v; g_quiet_err = sv; }
             if (cnt > 100000) cnt = 100000;
             for (i64 k = 0; k < cnt && !g_end_seen; k++) {
-                Src ls = { body, nb, 0, src->file, lineno, src->is_macro, 0, src->uniq, 1 };
-                run_src(&ls);
+                Src ls = { body, nb, 0, src->file, lineno, src->is_macro, 0, src->uniq, 1, src->depth + 1, src->unlisted, 0 };
+                run_src(&ls); cur_src = src;
                 if (ls.stop) break;
             }
             for (int i = 0; i < nb; i++) free(body[i]);
@@ -467,14 +517,16 @@ static void run_src(Src *src) {
                     int cap = 256, n = 0; char **lines = xmalloc(cap * sizeof *lines); char *p = copy;
                     while (*p) { char *e = p; while (*e && *e != '\n') e++; size_t l = e - p; if (l && p[l - 1] == '\r') l--;
                         if (n == cap) { cap *= 2; lines = xrealloc(lines, cap * sizeof *lines); } lines[n++] = xstrndup(p, l); p = *e ? e + 1 : e; }
-                    Src ls = { lines, n, 0, "macro library", 1, 0, 0, 0, 0 };
-                    int save_nc = ncond; run_src(&ls); ncond = save_nc;
+                    Src ls = { lines, n, 0, "macro library", 1, 0, 0, 0, 0, 0, 1, 0 };
+                    int save_nc = ncond; run_src(&ls); cur_src = src; ncond = save_nc;
                     for (int i = 0; i < n; i++) free(lines[i]);
                     free(lines); free(copy);
                     m = macro_find(op);
                 }
             }
-            if (m) { expand_macro(m, args, src->file, lineno, label); goto next; }
+            if (m) {
+                if (rec >= 0) { lrecs[rec].call = 1; lrecs[rec].stmt = nstmts; char *rc = xstrndup(raw, rl); lrec_text(rec, rc); free(rc); }
+                expand_macro(m, args, src->file, lineno, label); goto next; }
         }
         /* ordinary statement */
         {
@@ -487,9 +539,11 @@ static void run_src(Src *src) {
             s.file = src->file; s.line = lineno; s.text = cs.text; cs.text = NULL; s.hide = src->is_macro;
             if (s.op && (!strcasecmp(s.op, ".set") || !strcasecmp(s.op, ".equ")) && s.label) equ_now(s.label, s.args);
             struct_stmt(&s, 1);
+            if (rec >= 0) lrecs[rec].stmt = nstmts;
             stmt_add(&s);
         }
     next:
+        if (rec >= 0) lrecs[rec].diag = cs.diag;
         free(label); free(op); free(args); free(work); free(line); free(cs.text);
         cur_stmt = NULL;
     }
@@ -509,7 +563,7 @@ void pre_run(const char *srcfile) {
         p = *e ? e + 1 : e;
     }
     free(buf);
-    Src s = { lines, n, 0, xstrdup(srcfile), 1, 0, 0, 0 };
+    Src s = { lines, n, 0, xstrdup(srcfile), 1, 0, 0, 0, 0, 0, 0, 0 };
     g_end_seen = 0;
     run_src(&s);
     if (ncond) err("MISSING .ENDIF DIRECTIVE");

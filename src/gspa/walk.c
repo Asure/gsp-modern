@@ -147,6 +147,7 @@ int struct_stmt(Stmt *st, int pre) {
     else if (!strcasecmp(d, ".byte")) size = 8 * count_of(st->args, 1);
     else if (!strcasecmp(d, ".word") || !strcasecmp(d, ".int") || !strcasecmp(d, ".half") || !strcasecmp(d, ".hword")) size = 16 * count_of(st->args, 1);
     else if (!strcasecmp(d, ".long") || !strcasecmp(d, ".float")) size = 32 * count_of(st->args, 1);
+    else if (!strcasecmp(d, ".double")) size = 64 * count_of(st->args, 1);
     else if (!strcasecmp(d, ".field")) size = count_of(st->args, 32);
     else if (!strcasecmp(d, ".space")) size = count_of(st->args, 0);
     else if (!strcasecmp(d, ".string")) {
@@ -199,6 +200,40 @@ static void do_equ(Stmt *st) {
     if (s->defidx > g_cur_idx && s->defidx == (1 << 30)) s->defidx = g_cur_idx;
     s->kind = SY_EQU; s->is_def = 1; DEFINED(s); s->stamp = walk_id;
     s->val = v.v; s->rel = v.k == V_REL; s->sect = v.k == V_REL ? v.sect : -1;
+}
+
+/* .float / .double as GSPA writes them: the exponent biased as in IEEE, but of a mantissa in [0.5,1)
+ * that keeps its leading 1, rounded away from zero (so 1.0 is 40400000h) */
+static u64 gsp_float(double x, int bits) {
+    u64 d; memcpy(&d, &x, 8);
+    u64 sign = d >> 63; int ex = (int)(d >> 52) & 0x7ff;
+    if (!ex) return sign << (bits - 1) & (x != 0 ? ~(u64)0 : 0);
+    u64 m = (d & 0xfffffffffffffULL) | 1ULL << 52;       /* the mantissa in [0.5,1), times 2^53 */
+    int e = ex - 1022;
+    if (bits == 64) return sign << 63 | (((u64)(e + 1023) << 52) + ((m + 1) >> 1));
+    return sign << 31 | (((u64)(e + 127) << 23) + ((m + (1u << 30) - 1) >> 30));
+}
+/* a constant, optionally signed: decimal (with a point), a character or an integer; nothing else */
+static void float_list(const char *args, int bits) {
+    char *av[128]; int n = split_args(args, av, 128);
+    for (int i = 0; i < n && i < 128; i++) {
+        const char *p = av[i]; double x = 0; int neg = 0;
+        if (*p == '-' || *p == '+') neg = *p++ == '-';
+        char *end = (char *)p;
+        if (*p == '.') { if (g_walk_emit) err("INVALID FLOATING POINT CONSTANT"); }
+        else if (isdigit((unsigned char)*p) && strspn(p, "0123456789.eE+-") == strlen(p)) {
+            const char *ex = strpbrk(p, "eE"), *dot = strchr(p, '.');
+            x = strtod(p, &end);
+            if (ex && (!dot || dot > ex)) { if (g_walk_emit) err(ex[1] == '-' ? "SYNTAX ERROR" : "INVALID DECIMAL CONSTANT"); }
+            else if (*end && g_walk_emit) err("SYNTAX ERROR");
+        } else if (isdigit((unsigned char)*p) || *p == '\'' || *p == '>') {
+            Val v; const char *stop;
+            if (expr_eval(p, &stop, &v, 0) && v.k == V_ABS) x = (double)v.v;
+            if (strpbrk(p, "+-*/") && g_walk_emit) err("SYNTAX ERROR");
+        } else if (g_walk_emit) err(*p ? "INVALID FLOATING POINT CONSTANT" : "OPERAND MISSING");
+        emit_bits(gsp_float(neg ? -x : x, bits), bits);
+        free(av[i]);
+    }
 }
 
 static void data_list(const char *args, int nbits) {
@@ -325,6 +360,8 @@ static void directive(Stmt *st) {
     if (!strcmp(d, ".word")) { data_list(st->args, 16); return; }
     if (!strcmp(d, ".long") || !strcmp(d, ".int")) { data_list(st->args, 32); return; }
     if (!strcmp(d, ".byte")) { data_list(st->args, 8); return; }
+    if (!strcmp(d, ".float")) { float_list(st->args, 32); return; }
+    if (!strcmp(d, ".double")) { float_list(st->args, 64); return; }
     if (!strcmp(d, ".string")) { do_string(st->args); return; }
     if (!strcmp(d, ".field")) {
         char *av[4]; int na = split_args(st->args, av, 4);

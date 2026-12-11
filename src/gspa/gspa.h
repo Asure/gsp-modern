@@ -31,10 +31,27 @@ typedef struct Stmt {
     int  hide;            /* listing: from macro expansion etc */
     int  in_struct;       /* a .struct line; soff is the offset the listing shows */
     i64  soff;
+    const char *diag;     /* listing: the error or warning this statement raised */
+    int  warned;
     /* results of last walk */
     int  sect; u64 addr, paddr;  /* section + bit address at start */
     u64  size;            /* bits emitted */
 } Stmt;
+
+/* one line of the listing: what the pre-processor read, in the order it read it */
+typedef struct LRec {
+    int line, depth;      /* source line; macro / loop nesting level */
+    int stmt;             /* statement this line produced, or -1 */
+    int call;             /* a macro call: only its address is shown */
+    int limit;            /* .option: directives that show only their first value */
+    const char *diag;     /* diagnostic raised while pre-processing the line */
+    char *text;
+} LRec;
+#define LIM_BYTE 1
+#define LIM_STRING 2
+#define LIM_LONG 4
+#define LIM_WORD 8
+extern LRec *lrecs; extern int nlrecs;
 
 /* ---------- sections / symbols ---------- */
 typedef struct Reloc { u32 vaddr; u32 symndx; u16 type; int tsect; struct Sym *tsym, *lab; } Reloc;

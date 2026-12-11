@@ -28,6 +28,7 @@ Stmt *cur_stmt;
 static void diag(const char *kind, const char *msg) {
     if (g_quiet_err) return;
     if (cur_stmt) {
+        if (!cur_stmt->diag) cur_stmt->diag = xstrdup(msg);
         printf("%s\n", cur_stmt->text ? cur_stmt->text : "");
         printf("\"%s\", line %d:  %s%s\n\n", cur_stmt->file, cur_stmt->line, kind, msg);
     } else printf("%s%s\n", kind, msg);
@@ -49,7 +50,10 @@ static void mark_stmt_undefs(void) {
 }
 static Stmt *last_err_stmt;
 void err(const char *msg) { if (!g_quiet_err) { if (cur_stmt && cur_stmt == last_err_stmt) return; last_err_stmt = cur_stmt; g_errors++; } diag("", msg); }
-void warn(const char *msg) { if (!g_quiet_err) g_warnings++; diag("", msg); }
+void warn(const char *msg) {
+    if (!g_quiet_err) { if (cur_stmt && cur_stmt->warned) return; if (cur_stmt) cur_stmt->warned = 1; g_warnings++; }
+    diag("", msg);
+}
 
 /* ------------------------------------------------------------------ */
 /* symbol table                                                        */
